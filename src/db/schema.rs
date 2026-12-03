@@ -167,6 +167,49 @@ pub(super) const LEGACY_SCHEMA_V0_SQL: &str = "CREATE TABLE decisions (
    VALUES (new.rowid, new.scope, new.title, new.content, new.tags);
  END;";
 
+pub(super) const HANDOFF_REMOVAL_SCHEMA_V2_SQL: &str =
+    "CREATE TABLE forgotten_handoffs (id TEXT PRIMARY KEY NOT NULL, scope TEXT NOT NULL);
+     CREATE INDEX idx_decisions_superseded_by ON decisions(superseded_by);
+     DROP TRIGGER decisions_identity_delete_guard;
+     CREATE TRIGGER decisions_identity_delete_guard
+     BEFORE DELETE ON decisions
+     WHEN OLD.kind != 'handoff' OR NOT EXISTS (
+         SELECT 1 FROM forgotten_handoffs WHERE id=OLD.id AND scope=OLD.scope
+     )
+     BEGIN
+         SELECT RAISE(ABORT, 'identity_conflict');
+     END;
+     CREATE TRIGGER forgotten_handoff_replay_guard
+     BEFORE INSERT ON decisions
+     WHEN EXISTS (SELECT 1 FROM forgotten_handoffs WHERE id=NEW.id)
+     BEGIN
+         SELECT RAISE(ABORT, 'handoff_removed');
+     END;
+     CREATE TRIGGER forgotten_handoff_git_link_guard
+     BEFORE INSERT ON decision_git_refs
+     WHEN EXISTS (SELECT 1 FROM forgotten_handoffs WHERE id=NEW.decision_id)
+     BEGIN
+         SELECT RAISE(ABORT, 'handoff_removed');
+     END;
+     CREATE TRIGGER forgotten_handoff_replace_guard
+     BEFORE INSERT ON forgotten_handoffs
+     WHEN EXISTS (SELECT 1 FROM forgotten_handoffs WHERE id=NEW.id)
+     BEGIN
+         SELECT RAISE(ABORT, 'identity_conflict');
+     END;
+     CREATE TRIGGER forgotten_handoff_update_guard
+     BEFORE UPDATE ON forgotten_handoffs
+     BEGIN
+         SELECT RAISE(ABORT, 'identity_conflict');
+     END;
+     CREATE TRIGGER forgotten_handoff_delete_guard
+     BEFORE DELETE ON forgotten_handoffs
+     BEGIN
+         SELECT RAISE(ABORT, 'identity_conflict');
+     END;";
+
+const V1_MIGRATION_COUNT: usize = 6;
+
 pub(super) const MIGRATION_STEPS: &[(&str, &str)] = &[
     ("0001-core-store", CORE_SCHEMA_V1_SQL),
     ("0002-feedback", FEEDBACK_SCHEMA_V1_SQL),
@@ -174,7 +217,16 @@ pub(super) const MIGRATION_STEPS: &[(&str, &str)] = &[
     ("0004-search-triggers", FTS_TRIGGERS_V1_SQL),
     ("0005-identity-foundation", IDENTITY_SCHEMA_V1_SQL),
     ("0006-identity-guards", IDENTITY_TRIGGERS_V1_SQL),
+    ("0007-scoped-handoff-removal", HANDOFF_REMOVAL_SCHEMA_V2_SQL),
 ];
+
+pub(super) fn migration_steps(version: u32) -> &'static [(&'static str, &'static str)] {
+    if version == 1 {
+        &MIGRATION_STEPS[..V1_MIGRATION_COUNT]
+    } else {
+        MIGRATION_STEPS
+    }
+}
 
 pub(super) const REQUIRED_DECISION_COLUMNS: &[&str] = &[
     "accessed_count",
@@ -286,14 +338,11 @@ pub(super) fn schema_sha256_on(conn: &Connection) -> Result<String> {
     Ok(sha256_hex(&canonical))
 }
 
-pub(super) fn expected_schema_sha256_v1() -> Result<String> {
+pub(super) fn expected_schema_sha256(version: u32) -> Result<String> {
     let conn = Connection::open_in_memory()?;
-    conn.execute_batch(CORE_SCHEMA_V1_SQL)?;
-    conn.execute_batch(FEEDBACK_SCHEMA_V1_SQL)?;
-    conn.execute_batch(FTS_SCHEMA_V1_SQL)?;
-    conn.execute_batch(FTS_TRIGGERS_V1_SQL)?;
-    conn.execute_batch(IDENTITY_SCHEMA_V1_SQL)?;
-    conn.execute_batch(IDENTITY_TRIGGERS_V1_SQL)?;
+    for (_, sql) in migration_steps(version) {
+        conn.execute_batch(sql)?;
+    }
     schema_sha256_on(&conn)
 }
 
@@ -307,9 +356,9 @@ fn normalize_schema_sql(sql: &str) -> String {
     sql.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-pub(super) fn migration_plan_digest() -> String {
+pub(super) fn migration_plan_digest(version: u32) -> String {
     let mut canonical = Vec::new();
-    for (id, specification) in MIGRATION_STEPS {
+    for (id, specification) in migration_steps(version) {
         append_required(&mut canonical, "migration_id", id.as_bytes());
         append_required(
             &mut canonical,

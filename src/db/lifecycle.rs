@@ -60,14 +60,14 @@ impl Store {
         }
 
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        let migration_required = match inspect_connection(&tx) {
+        let previous_version = match inspect_connection(&tx) {
             StoreCompatibility::Compatible { identity } => {
                 verify_store_binding(&identity, store_instance_id)?;
                 tx.rollback()?;
                 return Ok(());
             }
-            StoreCompatibility::Uninitialized => false,
-            StoreCompatibility::MigrationRequired { .. } => true,
+            StoreCompatibility::Uninitialized => None,
+            StoreCompatibility::MigrationRequired { from, .. } => Some(from),
             StoreCompatibility::Missing => {
                 anyhow::bail!("store path disappeared during migration")
             }
@@ -75,40 +75,53 @@ impl Store {
                 anyhow::bail!("store compatibility {code:?}: {message}")
             }
         };
-        let store_instance_id = require_store_instance_id(store_instance_id)?;
-        if migration_required {
-            Self::rebuild_legacy_v0_on(&tx)?;
-        }
-        Self::create_core_schema_on(&tx)?;
-        Self::create_feedback_schema_on(&tx)?;
-        Self::ensure_fts_on(&tx)?;
-        Self::create_identity_schema_on(&tx)?;
+        let binding = if previous_version == Some(1) {
+            let StoreCompatibility::Compatible { identity } = inspect_readable_connection(&tx)
+            else {
+                anyhow::bail!("existing store identity changed during migration");
+            };
+            verify_store_binding(&identity, store_instance_id)?;
+            identity.store_instance_id
+        } else {
+            let binding = require_store_instance_id(store_instance_id)?;
+            if previous_version == Some(0) {
+                Self::rebuild_legacy_v0_on(&tx)?;
+            }
+            Self::create_core_schema_on(&tx)?;
+            Self::create_feedback_schema_on(&tx)?;
+            Self::ensure_fts_on(&tx)?;
+            Self::create_identity_schema_on(&tx)?;
+            tx.execute(
+                "UPDATE decisions
+                 SET declared_valid_until=valid_until
+                 WHERE declared_valid_until IS NULL AND valid_until IS NOT NULL",
+                [],
+            )?;
+            Self::backfill_record_digests_on(&tx)?;
+            Self::ensure_identity_triggers_on(&tx)?;
+            binding.to_owned()
+        };
 
-        tx.execute(
-            "UPDATE decisions
-             SET declared_valid_until=valid_until
-             WHERE declared_valid_until IS NULL AND valid_until IS NOT NULL",
-            [],
-        )?;
-        Self::backfill_record_digests_on(&tx)?;
-        Self::ensure_identity_triggers_on(&tx)?;
-
+        tx.execute_batch(HANDOFF_REMOVAL_SCHEMA_V2_SQL)?;
         Self::append_migration_ledger_on(&tx)?;
-        let schema_sha256 = expected_schema_sha256_v1()?;
+        let schema_sha256 = expected_schema_sha256(STORE_SCHEMA_VERSION)?;
         anyhow::ensure!(
             schema_sha256_on(&tx)? == schema_sha256,
-            "migrated store schema differs from the build-known v1 schema"
+            "migrated store schema differs from the build-known schema"
         );
         tx.execute(
             "INSERT INTO open_why_metadata
                (singleton,schema_family,schema_version,schema_sha256,migration_plan_digest,store_instance_id)
-             VALUES (1,?1,?2,?3,?4,?5)",
+             VALUES (1,?1,?2,?3,?4,?5)
+             ON CONFLICT(singleton) DO UPDATE SET schema_version=excluded.schema_version,
+                 schema_sha256=excluded.schema_sha256,
+                 migration_plan_digest=excluded.migration_plan_digest",
             params![
                 STORE_SCHEMA_FAMILY,
                 STORE_SCHEMA_VERSION,
                 schema_sha256,
-                migration_plan_digest(),
-                store_instance_id
+                migration_plan_digest(STORE_SCHEMA_VERSION),
+                binding
             ],
         )?;
         tx.pragma_update(None, "user_version", STORE_SCHEMA_VERSION)?;
@@ -334,7 +347,7 @@ impl Store {
     /// Return the persistent provider-owned store and verified schema identity.
     pub fn store_identity(&self) -> Result<StoreIdentity> {
         let tx = self.conn.unchecked_transaction()?;
-        let compatibility = inspect_connection(&tx);
+        let compatibility = inspect_readable_connection(&tx);
         tx.rollback()?;
         match compatibility {
             StoreCompatibility::Compatible { identity } => Ok(identity),
