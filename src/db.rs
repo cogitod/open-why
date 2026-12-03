@@ -32,6 +32,7 @@ mod compatibility;
 mod digest;
 mod evidence;
 mod external_supersession;
+mod handoff_removal;
 mod lifecycle;
 mod query;
 mod ranking;

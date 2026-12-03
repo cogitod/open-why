@@ -39,7 +39,7 @@ impl Store {
             verify_sqlite_integrity(&target)?;
             prepared.verify_connection_target(&target)?;
             let source_identity = self.store_identity()?;
-            let result = match inspect_connection(&target) {
+            let result = match inspect_readable_connection(&target) {
                 StoreCompatibility::Compatible { identity } if identity == source_identity => {
                     Ok(())
                 }
@@ -59,7 +59,7 @@ impl Store {
 }
 
 impl Store {
-    /// Read an existing current-schema store without creating, migrating, or loading models.
+    /// Read a recognized, sealed store without creating, migrating, or loading models.
     /// SQLite may maintain WAL sidecars when opening a live WAL database.
     pub fn open_existing_read_only(path: &Path, expected_identity: Option<&str>) -> Result<Self> {
         let prepared = crate::private_store_path::prepare(path, false, false)?
