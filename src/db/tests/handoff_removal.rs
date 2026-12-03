@@ -79,7 +79,12 @@ fn removal_forgets_all_versions_but_preserves_other_records_and_rejects_replay()
         .unwrap()
         .iter()
         .all(|record| record.id != original_id && record.id != head));
-    assert!(store.capture(&replacement, "task", None).is_err());
+    assert!(store
+        .capture(&replacement, "task", None)
+        .unwrap_err()
+        .is::<crate::HandoffRemoved>());
+    assert!(store.was_handoff_removed("task", &head).unwrap());
+    assert!(!store.was_handoff_removed("different task", &head).unwrap());
     assert!(store
         .link_git(&head, "commit-late", "Late synthetic commit")
         .is_err());
@@ -157,6 +162,7 @@ fn a_sealed_v1_store_remains_readable_and_upgrades_without_changing_record_ident
     ));
     let old = Store::open_existing_read_only(&path, Some("test:handoff-upgrade")).unwrap();
     assert_eq!(old.verify_integrity().unwrap().schema_version, 1);
+    assert!(!old.was_handoff_removed("task", &id).unwrap());
     assert_eq!(
         evidence_identity(&old, &id, "task").record_digest,
         identity.record_digest

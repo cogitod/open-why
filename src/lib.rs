@@ -51,6 +51,7 @@ pub mod search;
 pub mod store;
 
 // Convenience re-exports for the library surface.
+pub use db::HandoffRemoved;
 pub use db::{default_path, inspect_store, RankExplanation, Store};
 #[cfg(feature = "local-embeddings")]
 pub use embed::LocalEmbedder;

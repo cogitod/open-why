@@ -2,7 +2,29 @@
 
 use super::*;
 
+#[derive(Debug)]
+pub struct HandoffRemoved;
+
+impl std::fmt::Display for HandoffRemoved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("this handoff was removed from the store")
+    }
+}
+
+impl std::error::Error for HandoffRemoved {}
+
 impl Store {
+    /// Check an exact scope and record ID without inspecting or returning its former content.
+    pub fn was_handoff_removed(&self, scope: &str, id: &str) -> Result<bool> {
+        let schema: u32 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if schema == 1 {
+            return Ok(false);
+        }
+        handoff_removed_in_scope(&self.conn, scope, id)
+    }
+
     /// Remove the selected current handoff and its earlier versions from this exact scope.
     ///
     /// Returns the number of removed versions, zero for an exact replay, or no result if
@@ -21,10 +43,7 @@ impl Store {
         crate::privacy::check(&(scope, id))?;
         self.verify_file()?;
         let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
-        if tx
-            .prepare_cached("SELECT 1 FROM forgotten_handoffs WHERE id=?1 AND scope=?2")?
-            .exists(params![id, scope])?
-        {
+        if handoff_removed_in_scope(&tx, scope, id)? {
             return Ok(Some(0));
         }
         let versions = handoff_versions(&tx, scope, id)?;
@@ -60,6 +79,12 @@ impl Store {
         tx.commit()?;
         Ok(Some(versions.len()))
     }
+}
+
+pub(super) fn handoff_removed_in_scope(conn: &Connection, scope: &str, id: &str) -> Result<bool> {
+    Ok(conn
+        .prepare_cached("SELECT 1 FROM forgotten_handoffs WHERE id=?1 AND scope=?2")?
+        .exists(params![id, scope])?)
 }
 
 fn handoff_versions(
