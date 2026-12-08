@@ -59,7 +59,8 @@ pub use privacy::SensitiveDataRejected;
 pub use store::{
     CommitLinkItem, CommitLinksErrorCode, CommitLinksResolution, CurrentRecordErrorCode,
     CurrentRecordResolution, Decision, EvidenceIdentity, EvidenceIdentityErrorCode,
-    EvidenceIdentityResolution, ExternalDecision, ExternalSupersession, GitRef,
+    EvidenceIdentityResolution, ExistingSupersessionError, ExistingSupersessionErrorCode,
+    ExistingSupersessionOutcome, ExternalDecision, ExternalSupersession, GitRef,
     RationaleHistoryErrorCode, RationaleHistoryRecord, RationaleHistoryResolution, Record,
     RecordIdentityConflict, ScopedCommitLinkErrorCode, ScopedCommitLinkOutcome,
     ScopedCommitLinkResolution, ScopedCurrentEvidenceErrorCode, ScopedCurrentRecordResolution,

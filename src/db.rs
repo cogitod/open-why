@@ -31,6 +31,7 @@ mod capture_store;
 mod compatibility;
 mod digest;
 mod evidence;
+mod existing_supersession;
 mod external_supersession;
 mod lifecycle;
 mod query;
