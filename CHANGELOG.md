@@ -3,6 +3,14 @@
 Every release entry records user-visible changes, upgrade implications and known
 limits. Unreleased entries are not evidence that artifacts are publicly available.
 
+## Unreleased
+
+- Source builds require Rust 1.89 to support rusqlite 0.41 and the bundled
+  SQLite security update (RUSTSEC-2026-0459).
+- Update serde_json to 1.0.157, rustix to 1.1.6 and pin-project-lite to 0.2.19
+  for RUSTSEC-2026-0649, RUSTSEC-2026-0650, RUSTSEC-2026-0659, RUSTSEC-2026-0486
+  and a yanked release.
+
 ## 0.1.0-beta.2 — 2026-10-09
 
 - Reject recognizable credentials at library, CLI, and MCP ingestion boundaries
