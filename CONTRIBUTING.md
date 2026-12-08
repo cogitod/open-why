@@ -8,8 +8,8 @@ user's problem before investing in a large implementation.
 
 ## Local setup
 
-Install Git, Rust 1.88 or newer, and your platform's native build tools. CI checks
-Linux with both Rust 1.88 and current stable, and macOS with current stable.
+Install Git, Rust 1.89 or newer, and your platform's native build tools. CI checks
+Linux with both Rust 1.89 and current stable, and macOS with current stable.
 See [beta platform evidence](docs/readiness.md) and the stronger
 [stability contract](STABILITY.md).
 

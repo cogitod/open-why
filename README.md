@@ -42,7 +42,7 @@ a client or remote embedding provider is explicitly connected. See the
 
 ## Install from source
 
-You need Git, Rust 1.88 or newer, and your platform's native build tools:
+You need Git, Rust 1.89 or newer, and your platform's native build tools:
 
 ```bash
 cargo install --locked --git https://github.com/cogitod/open-why \

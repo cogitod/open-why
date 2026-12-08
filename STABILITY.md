@@ -14,7 +14,7 @@ vendor data models are not part of this contract.
 ## Platforms and toolchains
 
 The beta CI builds and tests the crate, CLI, and local MCP server on Linux
-(`ubuntu-24.04`) with Rust 1.88 and current stable, and on macOS (`macos-14`)
+(`ubuntu-24.04`) with Rust 1.89 and current stable, and on macOS (`macos-15`)
 with current stable. The published beta's Linux x86-64 and Apple Silicon
 archives passed their native installation and maintenance journeys. See
 [readiness](docs/readiness.md), [verification evidence](docs/verification.md),
@@ -182,11 +182,11 @@ checks or explicitly removed from the promised support set.
 
 | Evidence | Required stable-release result | Current continuous evidence |
 | --- | --- | --- |
-| Formatting | `cargo fmt --check` | Yes, current stable and Rust 1.88 on Ubuntu |
+| Formatting | `cargo fmt --check` | Yes, current stable and Rust 1.89 on Ubuntu |
 | Release build | `cargo build --release` | Yes, both toolchains on Ubuntu |
 | Lints | `cargo clippy --release --all-targets -- -D warnings` | Yes, both toolchains on Ubuntu |
 | Tests | `cargo test` | Yes, both toolchains on Ubuntu |
-| MSRV/current Rust | declared MSRV and current stable both pass | Yes, Rust 1.88 and current stable |
+| MSRV/current Rust | declared MSRV and current stable both pass | Yes, Rust 1.89 and current stable |
 | Supported OS | full matrix passes on every claimed OS | Linux and macOS beta checks pass; Android/Windows unsupported; no stable OS set declared |
 | MCP contracts | schemas, bounds, typed errors, exact reads, and stdio smoke tests pass | Yes on Ubuntu |
 | Integration conformance | schema/examples and MCP probe pass automatically | Yes, exercised by `cargo test` on Ubuntu |

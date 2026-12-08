@@ -19,7 +19,7 @@ migrate newer databases backwards.
 
 ## Prepare and validate locally
 
-Use a clean, reviewed topic-branch commit. Python 3.9+, Git, Rust 1.88+ and native
+Use a clean, reviewed topic-branch commit. Python 3.9+, Git, Rust 1.89+ and native
 build tools are required by the candidate preparation script.
 
 ```bash
