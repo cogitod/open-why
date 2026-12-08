@@ -269,6 +269,88 @@ impl std::fmt::Display for SupersessionCycle {
 
 impl std::error::Error for SupersessionCycle {}
 
+/// Why [`crate::Store::supersede_with_existing`] refused to retire a record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExistingSupersessionErrorCode {
+    /// An ID or the scope is empty or longer than the record ID limit.
+    InvalidRequest,
+    /// The predecessor and successor are the same record.
+    SameRecord,
+    /// The predecessor does not exist in any scope.
+    PredecessorNotFound,
+    /// The successor does not exist in any scope.
+    SuccessorNotFound,
+    /// A record exists, but in a scope other than the requested one.
+    CrossScope,
+    /// The successor's own history already leads to the predecessor.
+    Cycle,
+    /// The successor is superseded, expired, or not yet valid.
+    SuccessorNotCurrent,
+    /// The predecessor is already superseded by a different record, or expired.
+    PredecessorNotCurrent,
+}
+
+impl ExistingSupersessionErrorCode {
+    /// Stable snake_case code for logs and host refusals.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::InvalidRequest => "invalid_request",
+            Self::SameRecord => "same_record",
+            Self::PredecessorNotFound => "predecessor_not_found",
+            Self::SuccessorNotFound => "successor_not_found",
+            Self::CrossScope => "cross_scope",
+            Self::Cycle => "cycle",
+            Self::SuccessorNotCurrent => "successor_not_current",
+            Self::PredecessorNotCurrent => "predecessor_not_current",
+        }
+    }
+}
+
+/// Typed refusal from [`crate::Store::supersede_with_existing`]. Nothing was written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ExistingSupersessionError {
+    pub code: ExistingSupersessionErrorCode,
+}
+
+impl std::fmt::Display for ExistingSupersessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let reason = match self.code {
+            ExistingSupersessionErrorCode::InvalidRequest => {
+                "scope and both record IDs must be non-empty and bounded"
+            }
+            ExistingSupersessionErrorCode::SameRecord => "a record cannot supersede itself",
+            ExistingSupersessionErrorCode::PredecessorNotFound => "predecessor was not found",
+            ExistingSupersessionErrorCode::SuccessorNotFound => "successor was not found",
+            ExistingSupersessionErrorCode::CrossScope => {
+                "predecessor and successor must both belong to the requested scope"
+            }
+            ExistingSupersessionErrorCode::Cycle => {
+                "the successor's history already leads to the predecessor"
+            }
+            ExistingSupersessionErrorCode::SuccessorNotCurrent => {
+                "the successor is superseded, expired, or not yet valid"
+            }
+            ExistingSupersessionErrorCode::PredecessorNotCurrent => {
+                "the predecessor is already superseded by another record or expired"
+            }
+        };
+        write!(f, "{}: {reason}", self.code.as_str())
+    }
+}
+
+impl std::error::Error for ExistingSupersessionError {}
+
+/// Result of a successful [`crate::Store::supersede_with_existing`] call.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ExistingSupersessionOutcome {
+    /// The predecessor was retired now, effective at `valid_until`.
+    Superseded { valid_until: String },
+    /// The predecessor already names this exact successor; nothing changed.
+    AlreadySuperseded { valid_until: Option<String> },
+}
+
 /// Shared UTF-8 byte limit for canonical temporal values.
 pub const MAX_TEMPORAL_VALUE_BYTES: usize = 128;
 

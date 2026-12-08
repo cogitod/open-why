@@ -10,6 +10,11 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
 - Update serde_json to 1.0.157 and rustix to 1.1.6 for RUSTSEC-2026-0649,
   RUSTSEC-2026-0650, RUSTSEC-2026-0659 and RUSTSEC-2026-0486, and move serde to
   1.0.230 and pin-project-lite to 0.2.19 off yanked releases.
+- Add `Store::supersede_with_existing(scope, predecessor_id, successor_id)`: retire
+  a current record in favour of another current record that already exists in the
+  same scope, without capturing a pointer record. Cross-scope, self, cyclic,
+  non-current-successor and already-superseded requests fail with a typed
+  `ExistingSupersessionError` and write nothing; an exact repeat is inert.
 
 ## 0.1.0-beta.2 — 2026-10-09
 
