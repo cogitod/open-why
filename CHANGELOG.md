@@ -5,6 +5,9 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
 
 ## Unreleased
 
+- Source builds require Rust 1.92: ONNX Runtime bindings move to ort
+  2.0.0-rc.15, which needs it. The local embedder now builds its session from an
+  explicit ONNX Runtime environment, as rc.15 requires.
 - Source builds require Rust 1.89 to support rusqlite 0.41 and the bundled
   SQLite security update (RUSTSEC-2026-0459).
 - Update serde_json to 1.0.157 and rustix to 1.1.6 for RUSTSEC-2026-0649,
