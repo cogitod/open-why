@@ -29,6 +29,11 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
   search reads only the FTS candidates instead of every record in scope, and
   store-wide search ranks in one SQLite snapshot. Adds the
   `unicode-normalization` dependency.
+- Add `privacy::check_capture(decision, scope, supersedes)`, the capture
+  admission policy without opening a store, and
+  `Store::capture_observed_handoff(decision, scope, observed_at_ms)`, which saves
+  a queued handoff at the time it was observed rather than when it reached the
+  store. Replays keep the original identity and date.
 
 ## 0.1.0-beta.2 — 2026-10-09
 
