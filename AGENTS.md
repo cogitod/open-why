@@ -23,7 +23,7 @@ rationale. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the repositor
 - Keep Rust files under `src/` and `tests/` at or below 999 lines.
 - Run `cargo fmt --check`, `cargo build --release --locked`,
   `cargo clippy --release --all-targets --locked -- -D warnings`, and
-  `cargo test --locked` for Rust changes. CI also verifies Rust 1.89.
+  `cargo test --locked` for Rust changes. CI also verifies Rust 1.92.
 - Run affected shell regression tests for hook or CI changes. After staging,
   run `bash hooks/pre-commit` to check the actual staged files.
 - Follow [STABILITY.md](STABILITY.md) before making any stable-release claim.

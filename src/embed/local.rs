@@ -20,7 +20,11 @@ impl LocalEmbedder {
         let tokenizer = tokenizers::Tokenizer::from_file(&tokenizer_path)
             .map_err(|e| anyhow::anyhow!("load tokenizer {}: {e}", tokenizer_path.display()))?;
         let model_path = model_dir.join("onnx").join("model_quantized.onnx");
-        let builder = ort::session::Session::builder()
+        // rc.15 sessions are built from an explicit environment; the session keeps it alive.
+        let environment = ort::init()
+            .build()
+            .map_err(|e| anyhow::anyhow!("ort environment: {e}"))?;
+        let builder = ort::session::Session::builder(&environment)
             .map_err(|e| anyhow::anyhow!("ort session builder: {e}"))?;
         let builder = builder
             .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
