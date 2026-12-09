@@ -34,6 +34,10 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
   `Store::capture_observed_handoff(decision, scope, observed_at_ms)`, which saves
   a queued handoff at the time it was observed rather than when it reached the
   store. Replays keep the original identity and date.
+- Add `Store::record_scopes_after(after, limit)` to page through exact record
+  scopes, and `Store::search_records_in_date_range(...)` to search or list exact
+  scopes within a half-open window of UTC record dates, filtered before ranking
+  and limiting. No schema migration is required.
 
 ## 0.1.0-beta.2 — 2026-10-09
 

@@ -37,6 +37,7 @@ mod handoff_removal;
 mod lifecycle;
 mod query;
 mod ranking;
+mod record_scopes;
 mod records;
 mod rescope;
 mod schema;
