@@ -24,6 +24,11 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
   after a removal are vacuumed and their search index rebuilt. This is live-store
   removal, not forensic erasure: older backups, journals and client transcripts
   are separate copies.
+- Lexical search keeps Unicode letters and numbers in queries, matches accent
+  variants, and keeps short non-ASCII topics. Without a query embedding, ranked
+  search reads only the FTS candidates instead of every record in scope, and
+  store-wide search ranks in one SQLite snapshot. Adds the
+  `unicode-normalization` dependency.
 
 ## 0.1.0-beta.2 — 2026-10-09
 
