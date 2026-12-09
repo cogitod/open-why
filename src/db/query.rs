@@ -1,5 +1,7 @@
 use super::*;
 
+pub(super) const RECORDED_DATE_RANGE_SQL: &str = " AND date(d.date) >= ? AND date(d.date) < ?";
+
 pub(super) fn exact_scope_clause(scopes: Option<&[&str]>) -> String {
     scopes.map_or_else(String::new, |scopes| {
         let placeholders = vec!["?"; scopes.len()].join(",");
@@ -59,6 +61,7 @@ impl Store {
         kinds: &[String],
         limit: usize,
         include_superseded: bool,
+        recorded_range: Option<(&str, &str)>,
     ) -> Result<Vec<i64>> {
         let terms = crate::search::tokenize(query);
         if terms.is_empty() {
@@ -84,10 +87,11 @@ impl Store {
         } else {
             format!(" AND d.kind IN ({})", vec!["?"; kinds.len()].join(","))
         };
+        let recorded_clause = recorded_range.map_or("", |_| RECORDED_DATE_RANGE_SQL);
         let sql = format!(
             "SELECT d.rowid FROM decisions_fts
              JOIN decisions d ON d.rowid = decisions_fts.rowid
-             WHERE decisions_fts MATCH ?1{validity}{scope_clause}{kind_clause}
+             WHERE decisions_fts MATCH ?1{validity}{scope_clause}{kind_clause}{recorded_clause}
              ORDER BY bm25(decisions_fts, 0, 10, 5, 1)
              LIMIT ?"
         );
@@ -101,6 +105,10 @@ impl Store {
             }
             for k in kinds {
                 params.push(Box::new(k.clone()));
+            }
+            if let Some((from, before)) = recorded_range {
+                params.push(Box::new(from.to_string()));
+                params.push(Box::new(before.to_string()));
             }
             params.push(Box::new(overfetch as i64));
             let refs: Vec<&dyn rusqlite::ToSql> = params.iter().map(|b| b.as_ref()).collect();
