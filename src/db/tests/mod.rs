@@ -7,4 +7,5 @@ mod handoff_removal;
 mod history;
 mod ranking;
 mod rescope;
+mod store_search;
 mod support;

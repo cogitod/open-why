@@ -1,5 +1,12 @@
 use super::*;
 
+pub(super) fn exact_scope_clause(scopes: Option<&[&str]>) -> String {
+    scopes.map_or_else(String::new, |scopes| {
+        let placeholders = vec!["?"; scopes.len()].join(",");
+        format!(" AND d.scope IN ({placeholders})")
+    })
+}
+
 impl Store {
     /// Search active decisions across scopes and hybrid-rank them. `kinds` is an optional
     /// type facet (`decision`/`fact`/`reference`/…); an empty slice applies no facet.
@@ -48,7 +55,7 @@ impl Store {
     pub(super) fn lexical_rowids(
         &self,
         query: &str,
-        scopes: &[&str],
+        scopes: Option<&[&str]>,
         kinds: &[String],
         limit: usize,
         include_superseded: bool,
@@ -71,7 +78,7 @@ impl Store {
               AND (d.valid_from IS NULL OR unixepoch(d.valid_from) <= unixepoch('now'))
               AND (d.valid_until IS NULL OR unixepoch(d.valid_until) > unixepoch('now'))"
         };
-        let placeholders = vec!["?"; scopes.len()].join(",");
+        let scope_clause = exact_scope_clause(scopes);
         let kind_clause = if kinds.is_empty() {
             String::new()
         } else {
@@ -80,8 +87,7 @@ impl Store {
         let sql = format!(
             "SELECT d.rowid FROM decisions_fts
              JOIN decisions d ON d.rowid = decisions_fts.rowid
-             WHERE decisions_fts MATCH ?1{validity}
-               AND d.scope IN ({placeholders}){kind_clause}
+             WHERE decisions_fts MATCH ?1{validity}{scope_clause}{kind_clause}
              ORDER BY bm25(decisions_fts, 0, 10, 5, 1)
              LIMIT ?"
         );
@@ -90,7 +96,7 @@ impl Store {
             let mut stmt = self.conn.prepare(&sql)?;
             let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
             params.push(Box::new(match_expr.to_string()));
-            for s in scopes {
+            for s in scopes.unwrap_or_default() {
                 params.push(Box::new((*s).to_string()));
             }
             for k in kinds {

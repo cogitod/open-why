@@ -1,4 +1,4 @@
-use super::*;
+use super::{query::exact_scope_clause, *};
 
 impl Store {
     pub fn temporal_value_is_valid(&self, value: &str) -> Result<bool> {
@@ -37,8 +37,26 @@ impl Store {
         include_superseded: bool,
     ) -> Result<Vec<Record>> {
         Ok(self
-            .rank_records(query, scopes, kinds, limit, include_superseded)?
+            .rank_records(query, Some(scopes), kinds, limit, include_superseded)?
             .0)
+    }
+
+    /// Search all scopes in this store with the same ranking and validity filters as a scoped search.
+    /// Callers that require project isolation should pass their exact scopes to `search_records_with`.
+    pub fn search_store_records(
+        &self,
+        query: &str,
+        kinds: &[String],
+        limit: usize,
+        include_superseded: bool,
+    ) -> Result<Vec<Record>> {
+        self.verify_file()?;
+        // SQLite can otherwise give candidate discovery and record loading different snapshots.
+        let reading = self.conn.unchecked_transaction()?;
+        let (records, _) = self.rank_records(query, None, kinds, limit, include_superseded)?;
+        reading.commit()?;
+        self.verify_file()?;
+        Ok(records)
     }
 
     /// `search_records_with` returning per-result ranking explanations alongside.
@@ -51,7 +69,7 @@ impl Store {
         include_superseded: bool,
     ) -> Result<Explained> {
         let (records, explanations) =
-            self.rank_records(query, scopes, kinds, limit, include_superseded)?;
+            self.rank_records(query, Some(scopes), kinds, limit, include_superseded)?;
         Ok(records.into_iter().zip(explanations).collect())
     }
 
@@ -67,8 +85,13 @@ impl Store {
         include_superseded: bool,
         drop_count: usize,
     ) -> Result<(Explained, Explained)> {
-        let (records, explanations) =
-            self.rank_records(query, scopes, kinds, limit + drop_count, include_superseded)?;
+        let (records, explanations) = self.rank_records(
+            query,
+            Some(scopes),
+            kinds,
+            limit + drop_count,
+            include_superseded,
+        )?;
         let pairs: Vec<(Record, RankExplanation)> = records.into_iter().zip(explanations).collect();
         let (results, drops) = pairs.split_at(pairs.len().min(limit));
         Ok((results.to_vec(), drops.to_vec()))
@@ -77,12 +100,12 @@ impl Store {
     fn rank_records(
         &self,
         query: &str,
-        scopes: &[&str],
+        scopes: Option<&[&str]>,
         kinds: &[String],
         limit: usize,
         include_superseded: bool,
     ) -> Result<(Vec<Record>, Vec<RankExplanation>)> {
-        if scopes.is_empty() || limit == 0 {
+        if scopes.is_some_and(|scopes| scopes.is_empty()) || limit == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
         let qe = self.query_embedding(query);
@@ -139,7 +162,7 @@ impl Store {
 
     fn select_records(
         &self,
-        scopes: &[&str],
+        scopes: Option<&[&str]>,
         kinds: &[String],
         include_superseded: bool,
         lexical_candidates: Option<&str>,
@@ -151,7 +174,7 @@ impl Store {
               AND (valid_from IS NULL OR unixepoch(valid_from) <= unixepoch('now'))
               AND (valid_until IS NULL OR unixepoch(valid_until) > unixepoch('now'))"
         };
-        let placeholders = vec!["?"; scopes.len()].join(",");
+        let scope_clause = exact_scope_clause(scopes);
         let kind_clause = if kinds.is_empty() {
             String::new()
         } else {
@@ -167,15 +190,19 @@ impl Store {
                     d.date,d.scope,d.superseded_by,d.valid_from,d.valid_until,d.updated_at,
                     COALESCE(d.accessed_count,0)+COALESCE(d.times_injected,0),d.effectiveness,d.embedding
              FROM {source}
-             WHERE 1=1{validity}
-               AND d.scope IN ({placeholders}){kind_clause}"
+             WHERE 1=1{validity}{scope_clause}{kind_clause}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let mut scope_params: Vec<&dyn rusqlite::ToSql> = Vec::new();
         if lexical_candidates.is_some() {
             scope_params.push(&lexical_candidates);
         }
-        scope_params.extend(scopes.iter().map(|s| s as &dyn rusqlite::ToSql));
+        scope_params.extend(
+            scopes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql),
+        );
         scope_params.extend(kinds.iter().map(|s| s as &dyn rusqlite::ToSql));
         let rows = stmt.query_map(scope_params.as_slice(), |r| {
             Ok((
