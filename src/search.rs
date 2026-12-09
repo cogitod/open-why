@@ -1,3 +1,5 @@
+use unicode_normalization::UnicodeNormalization;
+
 /// FTS5 stopwords: high-frequency tokens that match nearly the whole corpus.
 const FTS_STOPWORDS: &[&str] = &[
     "a", "an", "the", "to", "of", "in", "on", "for", "and", "or", "is", "are", "was", "were", "be",
@@ -11,11 +13,14 @@ const FTS_STOPWORDS: &[&str] = &[
 /// where one character can stand alone. Keep underscores in identifiers such as
 /// `node_modules` so the quoted FTS query matches the entire identifier.
 pub(crate) fn tokenize(question: &str) -> Vec<String> {
+    let lowered = question.to_lowercase();
+    let question = if lowered.is_ascii() {
+        lowered
+    } else {
+        lowered.nfc().collect()
+    };
     let mut seen: Vec<String> = Vec::new();
-    for term in question
-        .to_lowercase()
-        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
-    {
+    for term in question.split(|c: char| !(c.is_alphanumeric() || c == '_')) {
         let meaningful_length = term.chars().count() > 1 || !term.is_ascii();
         if meaningful_length && !FTS_STOPWORDS.contains(&term) && !seen.iter().any(|s| s == term) {
             seen.push(term.to_string());

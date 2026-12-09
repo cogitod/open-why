@@ -156,6 +156,34 @@ fn fts5_lexical_orders_multi_term_match_first() {
 }
 
 #[test]
+fn lexical_search_retains_accent_variants_and_short_unicode_topics_in_long_records() {
+    let store = temp_store();
+    let body =
+        "Keep the Tuesday arrival and tell the organizer when both trains reach the terminal.";
+    for (title, queries) in [
+        ("Göteborg", &["Goteborg", "Go\u{308}teborg", "Göteborg"][..]),
+        ("Café", &["Cafe", "Cafe\u{301}", "Café"][..]),
+        ("東京", &["what was decided for 東京", "東京"][..]),
+    ] {
+        let record = store
+            .capture(&decision(title, body, 0.5, None), "travel", None)
+            .unwrap();
+        store
+            .capture(&decision(title, body, 0.5, None), "other", None)
+            .unwrap();
+        for query in queries {
+            let hits = store.search_records(query, &["travel"], &[], 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert_eq!(hits[0].id, record, "{query}");
+        }
+    }
+    assert!(store
+        .search_records("volcanic activity", &["travel"], &[], 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn active_search_excludes_future_and_expired_temporal_records() {
     let store = temp_store();
     let insert = |id: &str, from: &str, until: Option<&str>| {
