@@ -4,7 +4,7 @@ impl Store {
     /// Capture one decision. Idempotent: re-capturing the same (identity, content)
     /// returns the existing id. `supersedes` retires an older decision (point-in-time).
     pub fn capture(&self, d: &Decision, scope: &str, supersedes: Option<&str>) -> Result<String> {
-        crate::privacy::check(&(d, scope, supersedes))?;
+        crate::privacy::check_capture(d, scope, supersedes)?;
         let identity = format!("capture:{scope}:{}:{}", d.kind, d.subject);
         let content_digest = digest(&format!("{}\n{}", d.subject, d.body));
         let id = digest(&format!("{identity}\n{content_digest}"));
