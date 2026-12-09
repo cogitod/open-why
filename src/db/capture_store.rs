@@ -17,6 +17,10 @@ impl Store {
         let now = now_epoch();
         let now_str = epoch_to_iso(now);
         let tx = self.conn.unchecked_transaction()?;
+        if d.kind == "handoff" && super::handoff_removal::handoff_removed_in_scope(&tx, scope, &id)?
+        {
+            return Err(super::handoff_removal::HandoffRemoved.into());
+        }
         let existing = Self::record_digest_row_by_id_on(&tx, &id)?;
         let observed_at = existing
             .as_ref()
