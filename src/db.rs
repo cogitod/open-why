@@ -45,7 +45,9 @@ mod time;
 use compatibility::*;
 use digest::*;
 pub use handoff_removal::HandoffRemoved;
-use ranking::{rank, rank_by, RankRow};
+#[cfg(test)]
+use ranking::rank;
+use ranking::{rank_by, RankRow};
 use schema::*;
 use time::*;
 

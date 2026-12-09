@@ -156,6 +156,34 @@ fn fts5_lexical_orders_multi_term_match_first() {
 }
 
 #[test]
+fn lexical_search_retains_accent_variants_and_short_unicode_topics_in_long_records() {
+    let store = temp_store();
+    let body =
+        "Keep the Tuesday arrival and tell the organizer when both trains reach the terminal.";
+    for (title, queries) in [
+        ("Göteborg", &["Goteborg", "Go\u{308}teborg", "Göteborg"][..]),
+        ("Café", &["Cafe", "Cafe\u{301}", "Café"][..]),
+        ("東京", &["what was decided for 東京", "東京"][..]),
+    ] {
+        let record = store
+            .capture(&decision(title, body, 0.5, None), "travel", None)
+            .unwrap();
+        store
+            .capture(&decision(title, body, 0.5, None), "other", None)
+            .unwrap();
+        for query in queries {
+            let hits = store.search_records(query, &["travel"], &[], 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert_eq!(hits[0].id, record, "{query}");
+        }
+    }
+    assert!(store
+        .search_records("volcanic activity", &["travel"], &[], 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn active_search_excludes_future_and_expired_temporal_records() {
     let store = temp_store();
     let insert = |id: &str, from: &str, until: Option<&str>| {
@@ -209,4 +237,92 @@ fn explain_reports_components_and_drops() {
         .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(drops.len(), 2);
+}
+
+#[test]
+fn lexical_search_reads_only_scoped_fts_candidates() {
+    let store = temp_store();
+    let target = store
+        .capture(
+            &decision("ceramics reservation", "Keep Thursday at six.", 0.5, None),
+            "local",
+            None,
+        )
+        .unwrap();
+    let distractor = store
+        .capture(
+            &decision("volunteer orientation", "Use the north door.", 0.5, None),
+            "local",
+            None,
+        )
+        .unwrap();
+    store
+        .capture(
+            &decision("ceramics reservation", "Move to Saturday.", 0.5, None),
+            "neighbor",
+            None,
+        )
+        .unwrap();
+
+    // A malformed rank-only field is irrelevant to a query that does not match this row.
+    store
+        .conn
+        .execute(
+            "UPDATE decisions SET updated_at=X'FE' WHERE id=?1",
+            params![distractor],
+        )
+        .unwrap();
+    let hits = store
+        .search_records_explain("ceramics reservation", &["local"], &[], 5, false)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0.id, target);
+    assert_eq!(hits[0].1.lexical_rank, Some(0));
+    assert_eq!(hits[0].1.semantic_rank, None);
+    assert_eq!(
+        store
+            .search("ceramics reservation", &["local"], &[], 5)
+            .unwrap()[0]
+            .body,
+        "Keep Thursday at six."
+    );
+    assert!(store
+        .search_records("hexafluoride", &["local"], &[], 5)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn exact_multilingual_terms_reach_scoped_lexical_ranking() {
+    let store = temp_store();
+    for title in ["Đà Nẵng", "Göteborg", "東京駅", "فارسی"] {
+        let expected = store
+            .capture(
+                &decision(
+                    title,
+                    "Use the north entrance and bring the two signed forms to the organizer.",
+                    0.5,
+                    None,
+                ),
+                "planning",
+                None,
+            )
+            .unwrap();
+        store
+            .capture(
+                &decision(
+                    title,
+                    "Use the south entrance and ask the attendant about accessible parking.",
+                    0.5,
+                    None,
+                ),
+                "neighbor",
+                None,
+            )
+            .unwrap();
+
+        let results = store.search_records(title, &["planning"], &[], 5).unwrap();
+        assert_eq!(results.len(), 1, "{title}");
+        assert_eq!(results[0].id, expected, "{title}");
+    }
 }

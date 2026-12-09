@@ -1,4 +1,6 @@
-use super::{iso_to_epoch, Decision, RankExplanation};
+#[cfg(test)]
+use super::Decision;
+use super::{iso_to_epoch, RankExplanation};
 
 /// RRF fusion constant (Cormack et al. 2009).
 const RRF_K: f64 = 60.0;
@@ -83,6 +85,7 @@ pub(super) struct RankRow<'a> {
 /// the caller, already narrow-then-broad), then slice. Recency enters through the semantic arm's
 /// hybrid score. It is floored so age cannot bury a best match and never acts as a multiplicative gate on
 /// the fused score.
+#[cfg(test)]
 pub(super) fn rank(
     query: &str,
     query_embedding: Option<&[f32]>,
