@@ -298,6 +298,8 @@ fn assert_canonical_utc(value: &str) {
 mod abrupt_process;
 #[path = "store_identity/evidence_import.rs"]
 mod evidence_import;
+#[path = "store_identity/existing_supersession.rs"]
+mod existing_supersession;
 #[path = "store_identity/external_supersession.rs"]
 mod external_supersession;
 #[path = "store_identity/feedback.rs"]

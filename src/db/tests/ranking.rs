@@ -23,6 +23,118 @@ fn lexical_first_without_query_embedding() {
 }
 
 #[test]
+fn recorded_dates_narrow_lexical_queries_before_the_candidate_limit() {
+    let store = temp_store();
+    let mut march = history_row("march-one", None, "archive", "parser fallback");
+    march.date = "2026-03-01".to_string();
+    let mut later: Vec<_> = (0..20)
+        .map(|index| {
+            let mut record = history_row(
+                &format!("later-{index}"),
+                None,
+                "archive",
+                "parser fallback",
+            );
+            record.title = format!("Parser fallback parser fallback {index}");
+            record.date = "2026-04-01T00:00:00Z".into();
+            record
+        })
+        .collect();
+    later.push(march);
+    store.import_external(&later).unwrap();
+    let hits = store
+        .search_records_in_date_range(
+            "parser fallback",
+            &["archive"],
+            &[],
+            1,
+            false,
+            ("2026-03-01", "2026-04-01"),
+        )
+        .unwrap();
+    assert_eq!(
+        hits.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["march-one"]
+    );
+}
+
+#[test]
+fn recorded_dates_narrow_semantic_candidates_without_lexical_overlap() {
+    struct AnimalEmbedder;
+    impl Embedder for AnimalEmbedder {
+        fn embed(&self, _: &str) -> Result<Vec<f32>> {
+            Ok(vec![1.0, 0.0])
+        }
+    }
+
+    let mut store = temp_store();
+    store.embedder = Some(Box::new(AnimalEmbedder));
+    let mut older = history_row("feline", None, "archive", "a domesticated animal");
+    older.title = "feline".into();
+    older.date = "2026-03-04".into();
+    let mut newer = history_row("lion", None, "archive", "a wild animal");
+    newer.title = "lion".into();
+    newer.date = "2026-04-15".into();
+    store.import_external(&[older, newer]).unwrap();
+    let hits = store
+        .search_records_in_date_range(
+            "cat",
+            &["archive"],
+            &[],
+            5,
+            false,
+            ("2026-03-01", "2026-04-01"),
+        )
+        .unwrap();
+    assert_eq!(
+        hits.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+        ["feline"]
+    );
+}
+
+#[test]
+fn recorded_date_browsing_keeps_scope_current_history_and_utc_boundaries() {
+    let store = temp_store();
+    let mut original = history_row("original", Some("newest"), "archive", "archived");
+    original.date = "2026-03-01".into();
+    original.valid_until = Some("2026-03-31T23:30:00Z".into());
+    let mut newest = history_row("newest", None, "archive", "works now");
+    newest.date = "2026-04-01T00:30:00+01:00".into();
+    newest.valid_from = original.valid_until.clone();
+    let mut next_month = history_row("next-month", None, "archive", "too recent");
+    next_month.date = "2026-04-01T00:00:00Z".into();
+    let mut foreign = history_row("foreign", None, "other", "outside scope");
+    foreign.date = newest.date.clone();
+    store
+        .import_external(&[original, newest, next_month, foreign])
+        .unwrap();
+    let march = ("2026-03-01", "2026-04-01");
+    let ids = |include_older| {
+        store
+            .search_records_in_date_range("", &["archive"], &[], 5, include_older, march)
+            .unwrap()
+            .into_iter()
+            .map(|row| row.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(ids(false), ["newest"]);
+    assert_eq!(ids(true), ["newest", "original"]);
+    assert!(store
+        .search_records_in_date_range("", &[], &[], 5, true, march)
+        .unwrap()
+        .is_empty());
+    for impossible in [
+        (march.1, march.0),
+        ("2026-02-30", march.1),
+        ("2026-3-1", march.1),
+    ] {
+        assert!(store
+            .search_records_in_date_range("", &["archive"], &[], 5, true, impossible)
+            .is_err());
+    }
+}
+
+#[test]
 fn semantic_similarity_surfaces_a_row_with_no_lexical_overlap() {
     // "feline" shares no token with "cat", but its embedding matches. Semantic
     // similarity must rank it first and must not require a lexical hit.
@@ -156,6 +268,34 @@ fn fts5_lexical_orders_multi_term_match_first() {
 }
 
 #[test]
+fn lexical_search_retains_accent_variants_and_short_unicode_topics_in_long_records() {
+    let store = temp_store();
+    let body =
+        "Keep the Tuesday arrival and tell the organizer when both trains reach the terminal.";
+    for (title, queries) in [
+        ("Göteborg", &["Goteborg", "Go\u{308}teborg", "Göteborg"][..]),
+        ("Café", &["Cafe", "Cafe\u{301}", "Café"][..]),
+        ("東京", &["what was decided for 東京", "東京"][..]),
+    ] {
+        let record = store
+            .capture(&decision(title, body, 0.5, None), "travel", None)
+            .unwrap();
+        store
+            .capture(&decision(title, body, 0.5, None), "other", None)
+            .unwrap();
+        for query in queries {
+            let hits = store.search_records(query, &["travel"], &[], 10).unwrap();
+            assert_eq!(hits.len(), 1, "{query}: {hits:?}");
+            assert_eq!(hits[0].id, record, "{query}");
+        }
+    }
+    assert!(store
+        .search_records("volcanic activity", &["travel"], &[], 10)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn active_search_excludes_future_and_expired_temporal_records() {
     let store = temp_store();
     let insert = |id: &str, from: &str, until: Option<&str>| {
@@ -209,4 +349,92 @@ fn explain_reports_components_and_drops() {
         .unwrap();
     assert_eq!(results.len(), 1);
     assert_eq!(drops.len(), 2);
+}
+
+#[test]
+fn lexical_search_reads_only_scoped_fts_candidates() {
+    let store = temp_store();
+    let target = store
+        .capture(
+            &decision("ceramics reservation", "Keep Thursday at six.", 0.5, None),
+            "local",
+            None,
+        )
+        .unwrap();
+    let distractor = store
+        .capture(
+            &decision("volunteer orientation", "Use the north door.", 0.5, None),
+            "local",
+            None,
+        )
+        .unwrap();
+    store
+        .capture(
+            &decision("ceramics reservation", "Move to Saturday.", 0.5, None),
+            "neighbor",
+            None,
+        )
+        .unwrap();
+
+    // A malformed rank-only field is irrelevant to a query that does not match this row.
+    store
+        .conn
+        .execute(
+            "UPDATE decisions SET updated_at=X'FE' WHERE id=?1",
+            params![distractor],
+        )
+        .unwrap();
+    let hits = store
+        .search_records_explain("ceramics reservation", &["local"], &[], 5, false)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0.id, target);
+    assert_eq!(hits[0].1.lexical_rank, Some(0));
+    assert_eq!(hits[0].1.semantic_rank, None);
+    assert_eq!(
+        store
+            .search("ceramics reservation", &["local"], &[], 5)
+            .unwrap()[0]
+            .body,
+        "Keep Thursday at six."
+    );
+    assert!(store
+        .search_records("hexafluoride", &["local"], &[], 5)
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn exact_multilingual_terms_reach_scoped_lexical_ranking() {
+    let store = temp_store();
+    for title in ["Đà Nẵng", "Göteborg", "東京駅", "فارسی"] {
+        let expected = store
+            .capture(
+                &decision(
+                    title,
+                    "Use the north entrance and bring the two signed forms to the organizer.",
+                    0.5,
+                    None,
+                ),
+                "planning",
+                None,
+            )
+            .unwrap();
+        store
+            .capture(
+                &decision(
+                    title,
+                    "Use the south entrance and ask the attendant about accessible parking.",
+                    0.5,
+                    None,
+                ),
+                "neighbor",
+                None,
+            )
+            .unwrap();
+
+        let results = store.search_records(title, &["planning"], &[], 5).unwrap();
+        assert_eq!(results.len(), 1, "{title}");
+        assert_eq!(results[0].id, expected, "{title}");
+    }
 }

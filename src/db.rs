@@ -31,10 +31,13 @@ mod capture_store;
 mod compatibility;
 mod digest;
 mod evidence;
+mod existing_supersession;
 mod external_supersession;
+mod handoff_removal;
 mod lifecycle;
 mod query;
 mod ranking;
+mod record_scopes;
 mod records;
 mod rescope;
 mod schema;
@@ -42,7 +45,10 @@ mod time;
 
 use compatibility::*;
 use digest::*;
-use ranking::{rank, rank_by, RankRow};
+pub use handoff_removal::HandoffRemoved;
+#[cfg(test)]
+use ranking::rank;
+use ranking::{rank_by, RankRow};
 use schema::*;
 use time::*;
 

@@ -160,3 +160,67 @@ fn backup_creates_private_parent_directories() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn backup_excludes_removed_handoff_text_and_index_terms() {
+    const REMOVED: &str = "Marimba prints a unique removed handoff";
+    let root = backup_root("handoff-compaction");
+    let source_path = root.join("source.db");
+    let old_backup = root.join("old.db");
+    let new_backup = root.join("new.db");
+    let store =
+        Store::open_with_store_instance_id(&source_path, "provider:backup-removal").unwrap();
+    store
+        .conn
+        .pragma_update(None, "secure_delete", false)
+        .unwrap();
+    let mut removed = decision("Former handoff", REMOVED, 0.8, None);
+    removed.kind = "handoff".into();
+    let removed_id = store.capture(&removed, "repo-a", None).unwrap();
+    let kept = decision(
+        "Handoff neighbor",
+        "Copper rationale stays available",
+        0.8,
+        None,
+    );
+    let kept_id = store.capture(&kept, "repo-a", None).unwrap();
+    let kept_evidence = evidence_identity(&store, &kept_id, "repo-a");
+    let identity = store.store_identity().unwrap();
+    store.backup_to(&old_backup).unwrap();
+    let old_bytes = std::fs::read(&old_backup).unwrap();
+    assert!(old_bytes
+        .windows(REMOVED.len())
+        .any(|bytes| bytes == REMOVED.as_bytes()));
+
+    assert_eq!(
+        store.remove_current_handoff("repo-a", &removed_id).unwrap(),
+        Some(1)
+    );
+    store.backup_to(&new_backup).unwrap();
+    let new_bytes = std::fs::read(&new_backup).unwrap();
+    for marker in [REMOVED.as_bytes(), b"marimba"] {
+        assert!(!new_bytes.windows(marker.len()).any(|bytes| bytes == marker));
+    }
+    assert_eq!(std::fs::read(&old_backup).unwrap(), old_bytes);
+
+    let restored = Store::open_existing_read_only(&new_backup, None).unwrap();
+    assert_eq!(restored.verify_integrity().unwrap(), identity);
+    assert!(restored.was_handoff_removed("repo-a", &removed_id).unwrap());
+    assert_eq!(
+        evidence_identity(&restored, &kept_id, "repo-a"),
+        kept_evidence
+    );
+    let search = restored
+        .search_records("copper", &["repo-a"], &[], 5)
+        .unwrap();
+    assert_eq!(
+        search
+            .iter()
+            .map(|record| record.id.as_str())
+            .collect::<Vec<_>>(),
+        [kept_id.as_str()]
+    );
+    drop(restored);
+    drop(store);
+    std::fs::remove_dir_all(root).unwrap();
+}

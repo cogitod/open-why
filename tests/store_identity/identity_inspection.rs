@@ -318,7 +318,7 @@ fn inspection_fails_closed_on_newer_partial_checksum_shape_and_metadata_drift() 
     let cases = [
         (
             "newer",
-            "PRAGMA user_version=2;",
+            "PRAGMA user_version=99;",
             StoreCompatibilityErrorCode::SchemaNewer,
         ),
         (
@@ -425,7 +425,7 @@ fn inspect_store_fails_closed_on_live_wal_without_touching_any_file() {
     conn.pragma_update(None, "journal_mode", "WAL").unwrap();
     conn.execute_batch(
         "BEGIN IMMEDIATE;
-         PRAGMA user_version=2;
+         PRAGMA user_version=99;
          DROP INDEX idx_decisions_scope;
          COMMIT;",
     )

@@ -1,10 +1,44 @@
 use super::*;
+use anyhow::ensure;
 
 impl Store {
     /// Capture one decision. Idempotent: re-capturing the same (identity, content)
     /// returns the existing id. `supersedes` retires an older decision (point-in-time).
     pub fn capture(&self, d: &Decision, scope: &str, supersedes: Option<&str>) -> Result<String> {
-        crate::privacy::check(&(d, scope, supersedes))?;
+        self.capture_with_date(d, scope, supersedes, None)
+    }
+
+    /// Save a completed handoff at its source observation time, even if it was delivered later.
+    /// Replays keep the original record identity and date. The database creation time is separate.
+    pub fn capture_observed_handoff(
+        &self,
+        d: &Decision,
+        scope: &str,
+        observed_at_ms: u64,
+    ) -> Result<String> {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?;
+        ensure!(
+            d.kind == "handoff" && u128::from(observed_at_ms) <= now.as_millis(),
+            "observed capture requires a handoff and a nonfuture UTC timestamp"
+        );
+        let seconds = i64::try_from(observed_at_ms / 1_000)?;
+        let seconds_at = epoch_to_iso(seconds);
+        let observed_at = format!(
+            "{}.{:03}Z",
+            seconds_at.trim_end_matches('Z'),
+            observed_at_ms % 1_000
+        );
+        self.capture_with_date(d, scope, None, Some(&observed_at))
+    }
+
+    fn capture_with_date(
+        &self,
+        d: &Decision,
+        scope: &str,
+        supersedes: Option<&str>,
+        source_date: Option<&str>,
+    ) -> Result<String> {
+        crate::privacy::check_capture(d, scope, supersedes)?;
         let identity = format!("capture:{scope}:{}:{}", d.kind, d.subject);
         let content_digest = digest(&format!("{}\n{}", d.subject, d.body));
         let id = digest(&format!("{identity}\n{content_digest}"));
@@ -17,11 +51,17 @@ impl Store {
         let now = now_epoch();
         let now_str = epoch_to_iso(now);
         let tx = self.conn.unchecked_transaction()?;
+        if d.kind == "handoff" && super::handoff_removal::handoff_removed_in_scope(&tx, scope, &id)?
+        {
+            return Err(super::handoff_removal::HandoffRemoved.into());
+        }
         let existing = Self::record_digest_row_by_id_on(&tx, &id)?;
         let observed_at = existing
             .as_ref()
-            .map(|row| row.date.clone())
-            .unwrap_or_else(|| now_str.clone());
+            .map(|row| row.date.as_str())
+            .or(source_date)
+            .unwrap_or(&now_str)
+            .to_owned();
         let candidate = RecordDigestRow {
             id: id.clone(),
             scope: scope.to_owned(),

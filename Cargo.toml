@@ -2,7 +2,7 @@
 name = "open-why"
 version = "0.1.0-beta.2"
 edition = "2021"
-rust-version = "1.88"
+rust-version = "1.89"
 description = "Local-first decision memory for AI agents: Rust library, CLI, and MCP server with source evidence and history."
 license = "Apache-2.0"
 readme = "README.md"
@@ -20,12 +20,13 @@ anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 ort = { version = "2.0.0-rc.13", features = ["download-binaries"], optional = true }
 regex = "1"
-rusqlite = { version = "0.32", features = ["backup", "bundled"] }
+rusqlite = { version = "0.41", features = ["backup", "bundled", "fallible_uint"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 semver = "1"
 sha2 = "0.11"
 tokenizers = { version = "0.23", optional = true }
+unicode-normalization = "0.1"
 ureq = "3.4.0"
 
 [target.'cfg(unix)'.dependencies]
