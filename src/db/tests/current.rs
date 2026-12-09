@@ -1,5 +1,74 @@
+use super::super::evidence::CurrentEvidenceReadOptions;
 use super::super::*;
 use super::support::*;
+
+#[test]
+fn bounded_git_references_keep_order_and_the_same_scoped_identity() {
+    let store = temp_store();
+    store
+        .capture_external(
+            &decision("Storage", "SQLite with WAL", 0.5, None),
+            "scope-a",
+            "record-a",
+            None,
+            None,
+            None,
+        )
+        .unwrap();
+    store.conn.execute_batch(
+        "INSERT INTO decision_git_refs(decision_id,commit_hash,commit_subject,created_at) VALUES
+         ('record-a','z-new','Newest Z','2026-12-02'),
+         ('record-a','a-new','Newest A','2026-12-02'),
+         ('record-a','old','Older','2026-12-01');"
+    ).unwrap();
+    let full = store
+        .get_current_evidence_in_scope("record-a", "scope-a")
+        .unwrap();
+    let ScopedCurrentRecordResolution::Ok {
+        evidence_identity,
+        git_refs,
+        ..
+    } = full
+    else {
+        panic!("expected sealed evidence");
+    };
+    let expected = ["a-new", "z-new", "old"];
+    assert_eq!(
+        git_refs
+            .iter()
+            .map(|reference| reference.commit_hash.as_str())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for limit in [0, 1, 2, 3, usize::MAX] {
+        let bounded = store
+            .get_current_evidence_in_scope_with_git_ref_limit("record-a", "scope-a", Some(limit))
+            .unwrap();
+        let ScopedCurrentRecordResolution::Ok {
+            evidence_identity: identity,
+            git_refs,
+            ..
+        } = bounded
+        else {
+            panic!("expected sealed bounded evidence");
+        };
+        assert_eq!(identity, evidence_identity);
+        assert_eq!(
+            git_refs
+                .iter()
+                .map(|reference| reference.commit_hash.as_str())
+                .collect::<Vec<_>>(),
+            expected[..limit.min(expected.len())]
+        );
+    }
+    let foreign = store
+        .get_current_evidence_in_scope_with_git_ref_limit("record-a", "scope-b", Some(0))
+        .unwrap();
+    assert!(matches!(
+        foreign,
+        ScopedCurrentRecordResolution::Error { .. }
+    ));
+}
 
 #[test]
 fn current_evidence_resolves_a_stale_link_and_returns_current_git_proof() {
@@ -380,7 +449,9 @@ fn current_evidence_uses_one_snapshot_then_observes_the_next_complete_snapshot()
             Some("scope-a"),
             as_of,
             64,
-            true,
+            CurrentEvidenceReadOptions::Sealed {
+                git_ref_limit: None,
+            },
             || {
                 writer.execute_batch(
                     "BEGIN IMMEDIATE;
@@ -424,7 +495,9 @@ fn current_evidence_uses_one_snapshot_then_observes_the_next_complete_snapshot()
             Some("scope-a"),
             as_of,
             64,
-            true,
+            CurrentEvidenceReadOptions::Sealed {
+                git_ref_limit: None,
+            },
             || Ok(()),
         )
         .unwrap();

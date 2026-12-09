@@ -1,16 +1,26 @@
 use super::*;
 
+pub(super) enum CurrentEvidenceReadOptions {
+    Record,
+    Sealed { git_ref_limit: Option<usize> },
+}
+
 impl Store {
     pub fn linked_commits(&self, decision_id: &str) -> Result<Vec<(String, String)>> {
-        Self::linked_commits_on(&self.conn, decision_id)
+        Self::linked_commits_on(&self.conn, decision_id, None)
     }
 
-    fn linked_commits_on(conn: &Connection, decision_id: &str) -> Result<Vec<(String, String)>> {
+    fn linked_commits_on(
+        conn: &Connection,
+        decision_id: &str,
+        limit: Option<usize>,
+    ) -> Result<Vec<(String, String)>> {
+        let limit = limit.map_or(-1, |limit| i64::try_from(limit).unwrap_or(i64::MAX));
         let mut stmt = conn.prepare(
             "SELECT commit_hash, commit_subject FROM decision_git_refs
-             WHERE decision_id=?1 ORDER BY created_at DESC, commit_hash ASC",
+             WHERE decision_id=?1 ORDER BY created_at DESC, commit_hash ASC LIMIT ?2",
         )?;
-        let rows = stmt.query_map(params![decision_id], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        let rows = stmt.query_map(params![decision_id, limit], |r| Ok((r.get(0)?, r.get(1)?)))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r?);
@@ -186,12 +196,26 @@ impl Store {
         id: &str,
         scope: &str,
     ) -> Result<ScopedCurrentRecordResolution> {
+        self.get_current_evidence_in_scope_with_git_ref_limit(id, scope, None)
+    }
+
+    /// Resolve the same sealed current evidence with an optional Git reference limit.
+    ///
+    /// References keep their existing newest-first order. A zero limit leaves the
+    /// reference list empty. The record, supersession chain and evidence identity
+    /// come from the same read snapshot as in the full read.
+    pub fn get_current_evidence_in_scope_with_git_ref_limit(
+        &self,
+        id: &str,
+        scope: &str,
+        git_ref_limit: Option<usize>,
+    ) -> Result<ScopedCurrentRecordResolution> {
         let read = self.get_current_evidence_at_with_scope_and_hook(
             id,
             Some(scope),
             now_epoch(),
             MAX_SUPERSESSION_CHAIN,
-            true,
+            CurrentEvidenceReadOptions::Sealed { git_ref_limit },
             || Ok(()),
         )?;
         Ok(scoped_current_resolution(read))
@@ -206,9 +230,14 @@ impl Store {
         chain_cap: usize,
     ) -> Result<CurrentRecordResolution> {
         Ok(self
-            .get_current_evidence_at_with_scope_and_hook(id, None, as_of, chain_cap, false, || {
-                Ok(())
-            })?
+            .get_current_evidence_at_with_scope_and_hook(
+                id,
+                None,
+                as_of,
+                chain_cap,
+                CurrentEvidenceReadOptions::Record,
+                || Ok(()),
+            )?
             .resolution)
     }
 
@@ -227,7 +256,7 @@ impl Store {
                 Some(scope),
                 as_of,
                 chain_cap,
-                false,
+                CurrentEvidenceReadOptions::Record,
                 || Ok(()),
             )?
             .resolution)
@@ -239,7 +268,7 @@ impl Store {
         scope: Option<&str>,
         as_of: i64,
         chain_cap: usize,
-        include_identity: bool,
+        options: CurrentEvidenceReadOptions,
         after_root_lookup: impl FnOnce() -> Result<()>,
     ) -> Result<CurrentEvidenceRead> {
         let as_of_iso = epoch_to_iso(as_of);
@@ -394,14 +423,18 @@ impl Store {
 
         let record = Self::get_record_any_on(&transaction, &current.id, true)?
             .expect("authorized current metadata remains visible in its read snapshot");
-        let git_refs = Self::linked_commits_on(&transaction, &current.id)?
+        let git_ref_limit = match options {
+            CurrentEvidenceReadOptions::Record => None,
+            CurrentEvidenceReadOptions::Sealed { git_ref_limit } => git_ref_limit,
+        };
+        let git_refs = Self::linked_commits_on(&transaction, &current.id, git_ref_limit)?
             .into_iter()
             .map(|(commit_hash, commit_subject)| GitRef {
                 commit_hash,
                 commit_subject,
             })
             .collect();
-        let identity = if include_identity {
+        let identity = if matches!(options, CurrentEvidenceReadOptions::Sealed { .. }) {
             match Self::evidence_identity_on(&transaction, &current.id, &record.scope)? {
                 EvidenceIdentityResolution::Ok { identity } => Some(identity),
                 EvidenceIdentityResolution::Error { .. } => None,
@@ -663,7 +696,7 @@ impl Store {
         for selected_id in selected_ids {
             let record = Self::get_record_any_on(&transaction, selected_id, true)?
                 .expect("selected history metadata remains visible in its read snapshot");
-            let git_refs = Self::linked_commits_on(&transaction, selected_id)?
+            let git_refs = Self::linked_commits_on(&transaction, selected_id, None)?
                 .into_iter()
                 .map(|(commit_hash, commit_subject)| GitRef {
                     commit_hash,
