@@ -107,6 +107,9 @@ on first ask. After new commits, call `open-why_index` explicitly to refresh it.
 
 ## Try an isolated example
 
+If `why` is not on your `PATH`, set `OPEN_WHY_BIN` to the absolute path to the
+`why` executable before running the example.
+
 With `why` installed:
 
 ```bash
