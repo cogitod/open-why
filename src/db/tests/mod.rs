@@ -6,6 +6,7 @@ mod foundation;
 mod handoff_removal;
 mod history;
 mod ranking;
+mod record_scopes;
 mod rescope;
 mod store_search;
 mod support;
