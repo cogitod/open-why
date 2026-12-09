@@ -50,7 +50,7 @@ jobs:
         run: bash tests/check-rust-loc.sh
 
   macos-test:
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -93,7 +93,7 @@ jobs:
       - name: Verify dependency advisories, yanks, licenses, and sources
         uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1, cargo-deny 0.20.2
         with:
-          rust-version: "1.88.0"
+          rust-version: "1.89.0"
           command: check advisories licenses sources
           arguments: --all-features
 
@@ -126,20 +126,20 @@ jobs:
       - name: Install minimum supported Rust toolchain
         uses: dtolnay/rust-toolchain@e2a55d2ffb04f378e9626c28d38b36d230d1e12f # master, pinned 2026-09-07
         with:
-          toolchain: 1.88.0
+          toolchain: 1.89.0
           components: clippy, rustfmt
 
-      - name: Format (Rust 1.88)
+      - name: Format (Rust 1.89)
         run: cargo fmt --check
 
-      - name: Build (Rust 1.88 release)
+      - name: Build (Rust 1.89 release)
         run: cargo build --release --locked
 
-      - name: Clippy (Rust 1.88)
+      - name: Clippy (Rust 1.89)
         run: cargo clippy --release --all-targets --locked -- -D warnings
 
-      - name: Test (Rust 1.88)
+      - name: Test (Rust 1.89)
         run: cargo test --locked
 
-      - name: Lexical-only tests (Rust 1.88)
+      - name: Lexical-only tests (Rust 1.89)
         run: cargo test --locked --no-default-features

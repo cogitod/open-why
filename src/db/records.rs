@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    query::{exact_scope_clause, RECORDED_DATE_RANGE_SQL},
+    *,
+};
 
 impl Store {
     pub fn temporal_value_is_valid(&self, value: &str) -> Result<bool> {
@@ -37,8 +40,80 @@ impl Store {
         include_superseded: bool,
     ) -> Result<Vec<Record>> {
         Ok(self
-            .rank_records(query, scopes, kinds, limit, include_superseded)?
+            .rank_records(query, Some(scopes), kinds, limit, include_superseded, None)?
             .0)
+    }
+
+    /// Search exact scopes within a half-open window of UTC calendar dates on the stored
+    /// record date. A blank query lists records newest first, with record ID breaking ties.
+    pub fn search_records_in_date_range(
+        &self,
+        query: &str,
+        scopes: &[&str],
+        kinds: &[String],
+        limit: usize,
+        include_superseded: bool,
+        range: (&str, &str),
+    ) -> Result<Vec<Record>> {
+        let (from, before) = range;
+        let valid_dates: bool = self.conn.query_row(
+            "SELECT date(?1,'+0 days') IS ?1 AND date(?2,'+0 days') IS ?2 AND ?1 < ?2",
+            params![from, before],
+            |row| row.get(0),
+        )?;
+        anyhow::ensure!(
+            from.len() == 10 && before.len() == 10 && valid_dates,
+            "date range requires two ordered YYYY-MM-DD UTC calendar dates"
+        );
+        if scopes.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        self.verify_file()?;
+        // The FTS candidate pass and the final record read must see the same date-bounded corpus.
+        let reading = self.conn.unchecked_transaction()?;
+        let records = if query.trim().is_empty() {
+            self.select_records(
+                Some(scopes),
+                kinds,
+                include_superseded,
+                None,
+                Some(range),
+                Some(limit),
+            )?
+            .0
+        } else {
+            self.rank_records(
+                query,
+                Some(scopes),
+                kinds,
+                limit,
+                include_superseded,
+                Some(range),
+            )?
+            .0
+        };
+        reading.commit()?;
+        self.verify_file()?;
+        Ok(records)
+    }
+
+    /// Search all scopes in this store with the same ranking and validity filters as a scoped search.
+    /// Callers that require project isolation should pass their exact scopes to `search_records_with`.
+    pub fn search_store_records(
+        &self,
+        query: &str,
+        kinds: &[String],
+        limit: usize,
+        include_superseded: bool,
+    ) -> Result<Vec<Record>> {
+        self.verify_file()?;
+        // SQLite can otherwise give candidate discovery and record loading different snapshots.
+        let reading = self.conn.unchecked_transaction()?;
+        let (records, _) =
+            self.rank_records(query, None, kinds, limit, include_superseded, None)?;
+        reading.commit()?;
+        self.verify_file()?;
+        Ok(records)
     }
 
     /// `search_records_with` returning per-result ranking explanations alongside.
@@ -51,7 +126,7 @@ impl Store {
         include_superseded: bool,
     ) -> Result<Explained> {
         let (records, explanations) =
-            self.rank_records(query, scopes, kinds, limit, include_superseded)?;
+            self.rank_records(query, Some(scopes), kinds, limit, include_superseded, None)?;
         Ok(records.into_iter().zip(explanations).collect())
     }
 
@@ -67,8 +142,14 @@ impl Store {
         include_superseded: bool,
         drop_count: usize,
     ) -> Result<(Explained, Explained)> {
-        let (records, explanations) =
-            self.rank_records(query, scopes, kinds, limit + drop_count, include_superseded)?;
+        let (records, explanations) = self.rank_records(
+            query,
+            Some(scopes),
+            kinds,
+            limit + drop_count,
+            include_superseded,
+            None,
+        )?;
         let pairs: Vec<(Record, RankExplanation)> = records.into_iter().zip(explanations).collect();
         let (results, drops) = pairs.split_at(pairs.len().min(limit));
         Ok((results.to_vec(), drops.to_vec()))
@@ -77,18 +158,51 @@ impl Store {
     fn rank_records(
         &self,
         query: &str,
-        scopes: &[&str],
+        scopes: Option<&[&str]>,
         kinds: &[String],
         limit: usize,
         include_superseded: bool,
+        recorded_range: Option<(&str, &str)>,
     ) -> Result<(Vec<Record>, Vec<RankExplanation>)> {
-        if scopes.is_empty() {
+        if scopes.is_some_and(|scopes| scopes.is_empty()) || limit == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        let (rows, rowids) = self.select_records(scopes, kinds, include_superseded)?;
-        let lexical =
-            self.lexical_indices(query, &rowids, scopes, kinds, limit, include_superseded)?;
         let qe = self.query_embedding(query);
+        let lexical_rows = self.lexical_rowids(
+            query,
+            scopes,
+            kinds,
+            limit,
+            include_superseded,
+            recorded_range,
+        )?;
+        if qe.is_none() && lexical_rows.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        // With no query vector, only FTS candidates can contribute to the fused rank.
+        let lexical_candidates = if qe.is_none() {
+            Some(serde_json::to_string(&lexical_rows)?)
+        } else {
+            None
+        };
+        let (rows, rowids) = self.select_records(
+            scopes,
+            kinds,
+            include_superseded,
+            lexical_candidates.as_deref(),
+            recorded_range,
+            None,
+        )?;
+        let index: HashMap<i64, usize> = rowids
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, i))
+            .collect();
+        let lexical = lexical_rows
+            .iter()
+            .filter_map(|r| index.get(r).copied())
+            .collect();
         Ok(rank_by(
             query,
             qe.as_deref(),
@@ -116,9 +230,12 @@ impl Store {
 
     fn select_records(
         &self,
-        scopes: &[&str],
+        scopes: Option<&[&str]>,
         kinds: &[String],
         include_superseded: bool,
+        lexical_candidates: Option<&str>,
+        recorded_range: Option<(&str, &str)>,
+        chronological_limit: Option<usize>,
     ) -> Result<(Vec<Record>, Vec<i64>)> {
         let validity = if include_superseded {
             ""
@@ -127,25 +244,46 @@ impl Store {
               AND (valid_from IS NULL OR unixepoch(valid_from) <= unixepoch('now'))
               AND (valid_until IS NULL OR unixepoch(valid_until) > unixepoch('now'))"
         };
-        let placeholders = vec!["?"; scopes.len()].join(",");
+        let scope_clause = exact_scope_clause(scopes);
         let kind_clause = if kinds.is_empty() {
             String::new()
         } else {
             format!(" AND kind IN ({})", vec!["?"; kinds.len()].join(","))
         };
+        let source = if lexical_candidates.is_some() {
+            "json_each(?) AS candidates CROSS JOIN decisions d ON d.rowid = candidates.value"
+        } else {
+            "decisions d"
+        };
+        let recorded_clause = recorded_range.map_or("", |_| RECORDED_DATE_RANGE_SQL);
+        let chronological_clause =
+            chronological_limit.map_or("", |_| " ORDER BY julianday(d.date) DESC, d.id LIMIT ?");
         let sql = format!(
-            "SELECT rowid,id,kind,title,content,importance,source,author,commit_sha,date,scope,
-                    superseded_by,valid_from,valid_until,updated_at,
-                    COALESCE(accessed_count,0)+COALESCE(times_injected,0), effectiveness, embedding
-             FROM decisions
-             WHERE 1=1{validity}
-               AND scope IN ({placeholders}){kind_clause}"
+            "SELECT d.rowid,d.id,d.kind,d.title,d.content,d.importance,d.source,d.author,d.commit_sha,
+                    d.date,d.scope,d.superseded_by,d.valid_from,d.valid_until,d.updated_at,
+                    COALESCE(d.accessed_count,0)+COALESCE(d.times_injected,0),d.effectiveness,d.embedding
+             FROM {source}
+             WHERE 1=1{validity}{scope_clause}{kind_clause}{recorded_clause}{chronological_clause}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut scope_params: Vec<&dyn rusqlite::ToSql> =
-            scopes.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        for k in kinds {
-            scope_params.push(k as &dyn rusqlite::ToSql);
+        let mut scope_params: Vec<&dyn rusqlite::ToSql> = Vec::new();
+        if lexical_candidates.is_some() {
+            scope_params.push(&lexical_candidates);
+        }
+        scope_params.extend(
+            scopes
+                .unwrap_or_default()
+                .iter()
+                .map(|s| s as &dyn rusqlite::ToSql),
+        );
+        scope_params.extend(kinds.iter().map(|s| s as &dyn rusqlite::ToSql));
+        if let Some((ref from, ref before)) = recorded_range {
+            scope_params.extend([from as &dyn rusqlite::ToSql, before]);
+        }
+        let chronological_limit =
+            chronological_limit.map(|limit| i64::try_from(limit).unwrap_or(i64::MAX));
+        if let Some(ref limit) = chronological_limit {
+            scope_params.push(limit);
         }
         let rows = stmt.query_map(scope_params.as_slice(), |r| {
             Ok((

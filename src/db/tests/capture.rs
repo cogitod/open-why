@@ -752,3 +752,46 @@ fn retirement_rejects_out_of_domain_and_malformed_predecessor_time_before_effect
         assert_eq!(snapshot(), before, "{label} changed stored evidence");
     }
 }
+
+#[test]
+fn late_handoff_keeps_its_original_date_and_retry_identity() {
+    let store = temp_store();
+    let mut entry = decision(
+        "Rehearsal note",
+        "The morning rehearsal uses the main room.",
+        0.5,
+        None,
+    );
+    entry.kind = "handoff".into();
+    let observed_at = 1_735_689_600_123_u64;
+    let id = store
+        .capture_observed_handoff(&entry, "Choir", observed_at)
+        .unwrap();
+    let date = |id| store.get_record(id).unwrap().unwrap().date;
+    assert_eq!(date(&id), "2025-01-01T00:00:00.123Z");
+
+    let retry = store
+        .capture_observed_handoff(&entry, "Choir", observed_at + 60_000)
+        .unwrap();
+    assert_eq!(retry, id);
+    assert_eq!(store.capture(&entry, "Choir", None).unwrap(), id);
+    assert_eq!(date(&retry), "2025-01-01T00:00:00.123Z");
+    assert_eq!(store.count_for_scope("Choir").unwrap(), 1);
+
+    let created: i64 = store
+        .conn
+        .query_row(
+            "SELECT created_epoch FROM decisions WHERE id=?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(created > (observed_at / 1_000) as i64);
+    assert!(store
+        .capture_observed_handoff(&entry, "Choir", u64::MAX)
+        .is_err());
+    entry.kind = "fact".into();
+    assert!(store
+        .capture_observed_handoff(&entry, "Choir", observed_at)
+        .is_err());
+}
