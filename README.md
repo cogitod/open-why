@@ -119,6 +119,7 @@ The destination must be new and its parent must exist. The script creates a
 synthetic repository, separate store, client snippet, and prompts for evidence
 retrieval, missing evidence, and supersession. It leaves normal stores and client
 settings untouched. Use `claude-code` or `generic` for another snippet format.
+For Codex, the generated snippet is `mcp.toml` in the demo directory.
 After testing, disconnect the demo, restore your usual client configuration,
 and remove only the demo directory you created.
 
