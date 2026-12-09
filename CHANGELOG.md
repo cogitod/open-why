@@ -15,6 +15,15 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
   same scope, without capturing a pointer record. Cross-scope, self, cyclic,
   non-current-successor and already-superseded requests fail with a typed
   `ExistingSupersessionError` and write nothing; an exact repeat is inert.
+- Add `Store::remove_current_handoff(scope, id)` and
+  `Store::was_handoff_removed(scope, id)`: remove a current handoff and its
+  earlier same-scope versions from the live store in one transaction, and keep
+  the removed ID so a delayed retry or Git link write cannot recreate it. Opening
+  a schema v1 store upgrades it to schema v2 (migration
+  `0007-scoped-handoff-removal`); sealed v1 backups stay readable. Backups taken
+  after a removal are vacuumed and their search index rebuilt. This is live-store
+  removal, not forensic erasure: older backups, journals and client transcripts
+  are separate copies.
 
 ## 0.1.0-beta.2 — 2026-10-09
 

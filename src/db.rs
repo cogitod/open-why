@@ -33,6 +33,7 @@ mod digest;
 mod evidence;
 mod existing_supersession;
 mod external_supersession;
+mod handoff_removal;
 mod lifecycle;
 mod query;
 mod ranking;
@@ -43,6 +44,7 @@ mod time;
 
 use compatibility::*;
 use digest::*;
+pub use handoff_removal::HandoffRemoved;
 use ranking::{rank, rank_by, RankRow};
 use schema::*;
 use time::*;

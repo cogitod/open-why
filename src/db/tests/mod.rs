@@ -3,6 +3,7 @@ mod capture;
 mod commit_links;
 mod current;
 mod foundation;
+mod handoff_removal;
 mod history;
 mod ranking;
 mod rescope;
