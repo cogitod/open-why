@@ -17,10 +17,18 @@ kind, scope, author, source, importance, temporal fields, and retrieval metadata
 Supported kinds include `decision`, `fact`, `reference`, `pattern`, `doc`, `project`,
 and `observation`.
 
-Records are retired through supersession rather than deletion. `superseded_by`,
+Record corrections use supersession. `superseded_by`,
 `valid_from`, and `valid_until` preserve point-in-time identity while normal search
 returns current records. Historical search and exact history reads can still reach
 retired records.
+
+The library also offers an explicit scoped handoff removal operation. A current
+handoff and its earlier versions are removed from the live store in one
+transaction. The store retains a record ID and scope to prevent a delayed retry
+from recreating the same handoff. A stale selection returns no content and
+changes no record. Existing exports and client transcripts are separate copies.
+This is live-store removal. SQLite files, free pages, journals, and older
+backups can retain historical bytes.
 
 `content_digest` and `source_identity` make capture and import idempotent for the
 identities their write paths define. Git links are stored separately, so one record

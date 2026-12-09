@@ -10,6 +10,34 @@ limits. Unreleased entries are not evidence that artifacts are publicly availabl
 - Update serde_json to 1.0.157 and rustix to 1.1.6 for RUSTSEC-2026-0649,
   RUSTSEC-2026-0650, RUSTSEC-2026-0659 and RUSTSEC-2026-0486, and move serde to
   1.0.230 and pin-project-lite to 0.2.19 off yanked releases.
+- Add `Store::supersede_with_existing(scope, predecessor_id, successor_id)`: retire
+  a current record in favour of another current record that already exists in the
+  same scope, without capturing a pointer record. Cross-scope, self, cyclic,
+  non-current-successor and already-superseded requests fail with a typed
+  `ExistingSupersessionError` and write nothing; an exact repeat is inert.
+- Add `Store::remove_current_handoff(scope, id)` and
+  `Store::was_handoff_removed(scope, id)`: remove a current handoff and its
+  earlier same-scope versions from the live store in one transaction, and keep
+  the removed ID so a delayed retry or Git link write cannot recreate it. Opening
+  a schema v1 store upgrades it to schema v2 (migration
+  `0007-scoped-handoff-removal`); sealed v1 backups stay readable. Backups taken
+  after a removal are vacuumed and their search index rebuilt. This is live-store
+  removal, not forensic erasure: older backups, journals and client transcripts
+  are separate copies.
+- Lexical search keeps Unicode letters and numbers in queries, matches accent
+  variants, and keeps short non-ASCII topics. Without a query embedding, ranked
+  search reads only the FTS candidates instead of every record in scope, and
+  store-wide search ranks in one SQLite snapshot. Adds the
+  `unicode-normalization` dependency.
+- Add `privacy::check_capture(decision, scope, supersedes)`, the capture
+  admission policy without opening a store, and
+  `Store::capture_observed_handoff(decision, scope, observed_at_ms)`, which saves
+  a queued handoff at the time it was observed rather than when it reached the
+  store. Replays keep the original identity and date.
+- Add `Store::record_scopes_after(after, limit)` to page through exact record
+  scopes, and `Store::search_records_in_date_range(...)` to search or list exact
+  scopes within a half-open window of UTC record dates, filtered before ranking
+  and limiting. No schema migration is required.
 
 ## 0.1.0-beta.2 — 2026-10-09
 

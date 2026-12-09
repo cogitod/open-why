@@ -72,6 +72,15 @@ pub(crate) fn check_value(value: &Value) -> Result<(), SensitiveDataRejected> {
     }
 }
 
+/// Apply the same admission policy as `Store::capture` without opening a store.
+pub fn check_capture(
+    decision: &crate::Decision,
+    scope: &str,
+    supersedes: Option<&str>,
+) -> anyhow::Result<()> {
+    check(&(decision, scope, supersedes))
+}
+
 pub(crate) fn check<T: Serialize + ?Sized>(input: &T) -> anyhow::Result<()> {
     check_value(&serde_json::to_value(input)?)?;
     Ok(())
