@@ -6,17 +6,18 @@ const FTS_STOPWORDS: &[&str] = &[
     "so", "if", "but", "not", "no", "all", "any", "into", "out", "up", "down", "about", "over",
 ];
 
-/// Deduplicated, stopword-filtered search terms: lowercase, extract `/[a-z0-9_]+/`
-/// runs, deduplicate, drop single-character
-/// tokens and FTS5 stopwords. Note `_` is a token char (so `node_modules` stays one term),
-/// unlike a naive non-alphanumeric split.
+/// Deduplicated query terms that preserve Unicode letters and numbers for FTS5.
+/// Drop stopwords and one-character ASCII terms while keeping letters in languages
+/// where one character can stand alone. Keep underscores in identifiers such as
+/// `node_modules` so the quoted FTS query matches the entire identifier.
 pub(crate) fn tokenize(question: &str) -> Vec<String> {
     let mut seen: Vec<String> = Vec::new();
     for term in question
         .to_lowercase()
-        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+        .split(|c: char| !(c.is_alphanumeric() || c == '_'))
     {
-        if term.len() > 1 && !FTS_STOPWORDS.contains(&term) && !seen.iter().any(|s| s == term) {
+        let meaningful_length = term.chars().count() > 1 || !term.is_ascii();
+        if meaningful_length && !FTS_STOPWORDS.contains(&term) && !seen.iter().any(|s| s == term) {
             seen.push(term.to_string());
         }
     }
@@ -54,6 +55,13 @@ mod tests {
         assert_eq!(
             tokenize("sqlite sqlite database"),
             vec!["sqlite", "database"]
+        );
+    }
+    #[test]
+    fn unicode_words_stay_searchable_alongside_ascii() {
+        assert_eq!(
+            tokenize("visit Đà Nẵng, Göteborg, 東京駅, and فارسی — 会"),
+            vec!["visit", "đà", "nẵng", "göteborg", "東京駅", "فارسی", "会"],
         );
     }
 }

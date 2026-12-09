@@ -263,3 +263,38 @@ fn lexical_search_reads_only_scoped_fts_candidates() {
         .unwrap()
         .is_empty());
 }
+
+#[test]
+fn exact_multilingual_terms_reach_scoped_lexical_ranking() {
+    let store = temp_store();
+    for title in ["Đà Nẵng", "Göteborg", "東京駅", "فارسی"] {
+        let expected = store
+            .capture(
+                &decision(
+                    title,
+                    "Use the north entrance and bring the two signed forms to the organizer.",
+                    0.5,
+                    None,
+                ),
+                "planning",
+                None,
+            )
+            .unwrap();
+        store
+            .capture(
+                &decision(
+                    title,
+                    "Use the south entrance and ask the attendant about accessible parking.",
+                    0.5,
+                    None,
+                ),
+                "neighbor",
+                None,
+            )
+            .unwrap();
+
+        let results = store.search_records(title, &["planning"], &[], 5).unwrap();
+        assert_eq!(results.len(), 1, "{title}");
+        assert_eq!(results[0].id, expected, "{title}");
+    }
+}
