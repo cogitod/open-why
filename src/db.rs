@@ -33,6 +33,7 @@ mod digest;
 mod evidence;
 mod existing_supersession;
 mod external_supersession;
+mod handoff_removal;
 mod lifecycle;
 mod query;
 mod ranking;

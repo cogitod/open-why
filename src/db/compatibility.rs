@@ -37,6 +37,21 @@ pub(super) fn inspect_store(path: &Path) -> Result<StoreCompatibility> {
 }
 
 pub(super) fn inspect_connection(conn: &Connection) -> StoreCompatibility {
+    match inspect_readable_connection(conn) {
+        StoreCompatibility::Compatible { identity }
+            if identity.schema_version < STORE_SCHEMA_VERSION =>
+        {
+            StoreCompatibility::MigrationRequired {
+                from: identity.schema_version,
+                to: STORE_SCHEMA_VERSION,
+                plan_digest: migration_plan_digest(STORE_SCHEMA_VERSION),
+            }
+        }
+        result => result,
+    }
+}
+
+pub(super) fn inspect_readable_connection(conn: &Connection) -> StoreCompatibility {
     inspect_connection_inner(conn).unwrap_or_else(|_| StoreCompatibility::Incompatible {
         code: StoreCompatibilityErrorCode::SchemaCorrupt,
         message: "store schema could not be read safely".to_owned(),
@@ -131,7 +146,7 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
             return Ok(StoreCompatibility::MigrationRequired {
                 from: 0,
                 to: STORE_SCHEMA_VERSION,
-                plan_digest: migration_plan_digest(),
+                plan_digest: migration_plan_digest(STORE_SCHEMA_VERSION),
             });
         }
         return Ok(incompatible(
@@ -147,7 +162,7 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
             Some(version),
         ));
     }
-    if version != STORE_SCHEMA_VERSION || !has_metadata || !has_ledger {
+    if !has_metadata || !has_ledger {
         return Ok(incompatible(
             StoreCompatibilityErrorCode::PartialMigration,
             "store identity migration is incomplete",
@@ -208,7 +223,7 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
             Some(version),
         ));
     }
-    if stored_plan != migration_plan_digest() {
+    if stored_plan != migration_plan_digest(version) {
         return Ok(incompatible(
             StoreCompatibilityErrorCode::ChecksumMismatch,
             "store migration plan digest does not match",
@@ -228,7 +243,8 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
             ))
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if ledger.len() != MIGRATION_STEPS.len() {
+    let expected_steps = migration_steps(version);
+    if ledger.len() != expected_steps.len() {
         return Ok(incompatible(
             StoreCompatibilityErrorCode::PartialMigration,
             "store migration ledger is incomplete",
@@ -236,7 +252,7 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
         ));
     }
     for (index, ((sequence, id, checksum), (expected_id, specification))) in
-        ledger.iter().zip(MIGRATION_STEPS).enumerate()
+        ledger.iter().zip(expected_steps).enumerate()
     {
         if *sequence != index + 1
             || id != expected_id
@@ -249,7 +265,7 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
             ));
         }
     }
-    let expected_schema = expected_schema_sha256_v1()?;
+    let expected_schema = expected_schema_sha256(version)?;
     if !required_shape_is_valid(conn)?
         || stored_schema != expected_schema
         || schema_sha256_on(conn)? != expected_schema
@@ -265,7 +281,7 @@ fn inspect_connection_inner(conn: &Connection) -> Result<StoreCompatibility> {
         identity: StoreIdentity {
             store_instance_id,
             schema_family: STORE_SCHEMA_FAMILY,
-            schema_version: STORE_SCHEMA_VERSION,
+            schema_version: version,
             schema_sha256: stored_schema,
         },
     })
