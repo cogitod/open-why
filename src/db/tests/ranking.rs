@@ -210,3 +210,56 @@ fn explain_reports_components_and_drops() {
     assert_eq!(results.len(), 1);
     assert_eq!(drops.len(), 2);
 }
+
+#[test]
+fn lexical_search_reads_only_scoped_fts_candidates() {
+    let store = temp_store();
+    let target = store
+        .capture(
+            &decision("ceramics reservation", "Keep Thursday at six.", 0.5, None),
+            "local",
+            None,
+        )
+        .unwrap();
+    let distractor = store
+        .capture(
+            &decision("volunteer orientation", "Use the north door.", 0.5, None),
+            "local",
+            None,
+        )
+        .unwrap();
+    store
+        .capture(
+            &decision("ceramics reservation", "Move to Saturday.", 0.5, None),
+            "neighbor",
+            None,
+        )
+        .unwrap();
+
+    // A malformed rank-only field is irrelevant to a query that does not match this row.
+    store
+        .conn
+        .execute(
+            "UPDATE decisions SET updated_at=X'FE' WHERE id=?1",
+            params![distractor],
+        )
+        .unwrap();
+    let hits = store
+        .search_records_explain("ceramics reservation", &["local"], &[], 5, false)
+        .unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].0.id, target);
+    assert_eq!(hits[0].1.lexical_rank, Some(0));
+    assert_eq!(hits[0].1.semantic_rank, None);
+    assert_eq!(
+        store
+            .search("ceramics reservation", &["local"], &[], 5)
+            .unwrap()[0]
+            .body,
+        "Keep Thursday at six."
+    );
+    assert!(store
+        .search_records("hexafluoride", &["local"], &[], 5)
+        .unwrap()
+        .is_empty());
+}

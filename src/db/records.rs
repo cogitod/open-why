@@ -82,13 +82,36 @@ impl Store {
         limit: usize,
         include_superseded: bool,
     ) -> Result<(Vec<Record>, Vec<RankExplanation>)> {
-        if scopes.is_empty() {
+        if scopes.is_empty() || limit == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
-        let (rows, rowids) = self.select_records(scopes, kinds, include_superseded)?;
-        let lexical =
-            self.lexical_indices(query, &rowids, scopes, kinds, limit, include_superseded)?;
         let qe = self.query_embedding(query);
+        let lexical_rows = self.lexical_rowids(query, scopes, kinds, limit, include_superseded)?;
+        if qe.is_none() && lexical_rows.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+
+        // With no query vector, only FTS candidates can contribute to the fused rank.
+        let lexical_candidates = if qe.is_none() {
+            Some(serde_json::to_string(&lexical_rows)?)
+        } else {
+            None
+        };
+        let (rows, rowids) = self.select_records(
+            scopes,
+            kinds,
+            include_superseded,
+            lexical_candidates.as_deref(),
+        )?;
+        let index: HashMap<i64, usize> = rowids
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| (r, i))
+            .collect();
+        let lexical = lexical_rows
+            .iter()
+            .filter_map(|r| index.get(r).copied())
+            .collect();
         Ok(rank_by(
             query,
             qe.as_deref(),
@@ -119,6 +142,7 @@ impl Store {
         scopes: &[&str],
         kinds: &[String],
         include_superseded: bool,
+        lexical_candidates: Option<&str>,
     ) -> Result<(Vec<Record>, Vec<i64>)> {
         let validity = if include_superseded {
             ""
@@ -133,20 +157,26 @@ impl Store {
         } else {
             format!(" AND kind IN ({})", vec!["?"; kinds.len()].join(","))
         };
+        let source = if lexical_candidates.is_some() {
+            "json_each(?) AS candidates CROSS JOIN decisions d ON d.rowid = candidates.value"
+        } else {
+            "decisions d"
+        };
         let sql = format!(
-            "SELECT rowid,id,kind,title,content,importance,source,author,commit_sha,date,scope,
-                    superseded_by,valid_from,valid_until,updated_at,
-                    COALESCE(accessed_count,0)+COALESCE(times_injected,0), effectiveness, embedding
-             FROM decisions
+            "SELECT d.rowid,d.id,d.kind,d.title,d.content,d.importance,d.source,d.author,d.commit_sha,
+                    d.date,d.scope,d.superseded_by,d.valid_from,d.valid_until,d.updated_at,
+                    COALESCE(d.accessed_count,0)+COALESCE(d.times_injected,0),d.effectiveness,d.embedding
+             FROM {source}
              WHERE 1=1{validity}
-               AND scope IN ({placeholders}){kind_clause}"
+               AND d.scope IN ({placeholders}){kind_clause}"
         );
         let mut stmt = self.conn.prepare(&sql)?;
-        let mut scope_params: Vec<&dyn rusqlite::ToSql> =
-            scopes.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        for k in kinds {
-            scope_params.push(k as &dyn rusqlite::ToSql);
+        let mut scope_params: Vec<&dyn rusqlite::ToSql> = Vec::new();
+        if lexical_candidates.is_some() {
+            scope_params.push(&lexical_candidates);
         }
+        scope_params.extend(scopes.iter().map(|s| s as &dyn rusqlite::ToSql));
+        scope_params.extend(kinds.iter().map(|s| s as &dyn rusqlite::ToSql));
         let rows = stmt.query_map(scope_params.as_slice(), |r| {
             Ok((
                 r.get::<_, i64>(0)?,

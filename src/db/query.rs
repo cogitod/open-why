@@ -23,108 +23,29 @@ impl Store {
         limit: usize,
         include_superseded: bool,
     ) -> Result<Vec<Decision>> {
-        if scopes.is_empty() {
-            return Ok(Vec::new());
-        }
-        let (rows, rowids) = self.select_decisions(scopes, kinds, include_superseded)?;
-        let lexical =
-            self.lexical_indices(query, &rowids, scopes, kinds, limit, include_superseded)?;
-        let qe = self.query_embedding(query);
-        Ok(rank(
-            query,
-            qe.as_deref(),
-            rows,
-            lexical,
-            now_epoch(),
-            limit,
-        ))
-    }
-
-    /// Fetch candidate rows with their integer rowids, in scope and kind order. The
-    /// rowid is the join key between the semantic candidates and the FTS5 lexical index.
-    fn select_decisions(
-        &self,
-        scopes: &[&str],
-        kinds: &[String],
-        include_superseded: bool,
-    ) -> Result<(Vec<Decision>, Vec<i64>)> {
-        let validity = if include_superseded {
-            ""
-        } else {
-            " AND superseded_by IS NULL
-              AND (valid_from IS NULL OR unixepoch(valid_from) <= unixepoch('now'))
-              AND (valid_until IS NULL OR unixepoch(valid_until) > unixepoch('now'))"
-        };
-        let placeholders = vec!["?"; scopes.len()].join(",");
-        let kind_clause = if kinds.is_empty() {
-            String::new()
-        } else {
-            format!(" AND kind IN ({})", vec!["?"; kinds.len()].join(","))
-        };
-        let sql = format!(
-            "SELECT rowid,kind,title,content,importance,source,author,commit_sha,date,updated_at,
-                    COALESCE(accessed_count,0)+COALESCE(times_injected,0), effectiveness, embedding
-             FROM decisions
-             WHERE 1=1{validity}
-               AND scope IN ({placeholders}){kind_clause}"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let mut scope_params: Vec<&dyn rusqlite::ToSql> =
-            scopes.iter().map(|s| s as &dyn rusqlite::ToSql).collect();
-        for k in kinds {
-            scope_params.push(k as &dyn rusqlite::ToSql);
-        }
-        let rows = stmt.query_map(scope_params.as_slice(), |r| {
-            Ok((
-                r.get::<_, i64>(0)?,
-                Decision {
-                    kind: r.get(1)?,
-                    subject: r.get(2)?,
-                    body: r.get(3)?,
-                    importance: r.get(4)?,
-                    source: r.get(5)?,
-                    author: r.get(6)?,
-                    sha: r.get(7)?,
-                    date: r.get(8)?,
-                    updated_at: r.get::<_, Option<String>>(9)?.unwrap_or_default(),
-                    access_count: r.get(10)?,
-                    effectiveness: r.get(11)?,
-                    embedding: parse_embedding(r.get::<_, Option<String>>(12)?),
-                },
-            ))
-        })?;
-        let mut decisions = Vec::new();
-        let mut rowids = Vec::new();
-        for row in rows {
-            let (rowid, d) = row?;
-            rowids.push(rowid);
-            decisions.push(d);
-        }
-        Ok((decisions, rowids))
-    }
-
-    /// Lexical arm ordering: the rowids of the FTS5 `bm25()` best-first match, narrow-then-broad,
-    /// mapped to indices into `rowids` for reciprocal-rank fusion.
-    pub(super) fn lexical_indices(
-        &self,
-        query: &str,
-        rowids: &[i64],
-        scopes: &[&str],
-        kinds: &[String],
-        limit: usize,
-        include_superseded: bool,
-    ) -> Result<Vec<usize>> {
-        let index: HashMap<i64, usize> = rowids.iter().enumerate().map(|(i, &r)| (r, i)).collect();
-        let ordered = self.lexical_rowids(query, scopes, kinds, limit, include_superseded)?;
-        Ok(ordered
-            .iter()
-            .filter_map(|r| index.get(r).copied())
+        Ok(self
+            .search_records_with(query, scopes, kinds, limit, include_superseded)?
+            .into_iter()
+            .map(|record| Decision {
+                sha: record.commit_sha,
+                author: record.author,
+                date: record.date,
+                updated_at: record.updated_at,
+                subject: record.title,
+                body: record.content,
+                source: record.source,
+                importance: record.importance,
+                kind: record.kind,
+                access_count: record.access_count,
+                effectiveness: record.effectiveness,
+                embedding: record.embedding,
+            })
             .collect())
     }
 
     /// Run the FTS5 lexical query (narrow-then-broad over quoted terms) and return the matched
     /// rowids ordered by `bm25(decisions_fts, 0, 10, 5, 1)`.
-    fn lexical_rowids(
+    pub(super) fn lexical_rowids(
         &self,
         query: &str,
         scopes: &[&str],
