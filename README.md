@@ -42,7 +42,7 @@ a client or remote embedding provider is explicitly connected. See the
 
 ## Install from source
 
-You need Git, Rust 1.88 or newer, and your platform's native build tools:
+You need Git, Rust 1.89 or newer, and your platform's native build tools:
 
 ```bash
 cargo install --locked --git https://github.com/cogitod/open-why \
@@ -107,6 +107,9 @@ on first ask. After new commits, call `open-why_index` explicitly to refresh it.
 
 ## Try an isolated example
 
+If `why` is not on your `PATH`, set `OPEN_WHY_BIN` to the absolute path to the
+`why` executable before running the example.
+
 With `why` installed:
 
 ```bash
@@ -119,6 +122,7 @@ The destination must be new and its parent must exist. The script creates a
 synthetic repository, separate store, client snippet, and prompts for evidence
 retrieval, missing evidence, and supersession. It leaves normal stores and client
 settings untouched. Use `claude-code` or `generic` for another snippet format.
+For Codex, the generated snippet is `mcp.toml` in the demo directory.
 After testing, disconnect the demo, restore your usual client configuration,
 and remove only the demo directory you created.
 

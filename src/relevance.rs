@@ -2,6 +2,9 @@
 //! fixtures and live as named values rather than magic numbers. Do not retune them without
 //! representative regression evidence.
 
+use std::borrow::Cow;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
+
 /// Calibrated 2026-08-12 against `retrieval-threshold-calibration.v2.json` and two further
 /// fixtures.
 pub const RAG_UTILITY_THRESHOLD: f64 = 0.3825;
@@ -118,26 +121,23 @@ const LEXICAL_COMMON_TERMS: &[&str] = &[
     "wear",
 ];
 
-/// Split on Unicode letter/digit runs, not whitespace, so punctuation never glues to a token.
-/// Extract Unicode alphanumeric runs; tokens of length two or less are dropped.
+/// Match case and accent variants that FTS may already have treated as equivalent.
 fn lexical_tokens(text: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    for c in text.chars() {
-        if c.is_alphabetic() || c.is_numeric() {
-            current.extend(c.to_lowercase());
-        } else if !current.is_empty() {
-            if current.chars().count() > 2 {
-                tokens.push(std::mem::take(&mut current));
-            } else {
-                current.clear();
-            }
-        }
-    }
-    if current.chars().count() > 2 {
-        tokens.push(current);
-    }
-    tokens
+    let normalized = if text.is_ascii() {
+        Cow::Borrowed(text)
+    } else {
+        Cow::Owned(
+            text.nfd()
+                .filter(|&c| !is_combining_mark(c))
+                .collect::<String>(),
+        )
+    };
+    normalized
+        .split(|c: char| !c.is_alphanumeric())
+        // Short non-ASCII tokens can carry the complete topic, such as a two-character place name.
+        .filter(|term| term.len() > 2 || !term.is_ascii())
+        .map(str::to_lowercase)
+        .collect()
 }
 
 /// How much of the query's evidence does this passage actually contain? Weighted term
