@@ -7,11 +7,12 @@ impl Store {
     ///
     /// The source remains open and committed WAL state is included. The
     /// destination is never overwritten; an unsuccessful backup removes the
-    /// newly created database file before returning the error.
+    /// newly created database file before returning the error. When handoffs
+    /// were removed, the copy discards unused pages and rebuilds its search index.
     pub fn backup_to(&self, destination: &Path) -> Result<()> {
         self.backup_to_with(destination, |source, target| {
             Backup::new(source, target)?.run_to_completion(128, Duration::from_millis(1), None)?;
-            Ok(())
+            compact_removed_handoffs(target)
         })
     }
 
@@ -108,6 +109,31 @@ impl Store {
         self.verify_file()?;
         Ok(identity)
     }
+}
+
+fn compact_removed_handoffs(target: &Connection) -> Result<()> {
+    let has_removal_table = target
+        .prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='forgotten_handoffs'")?
+        .exists([])?;
+    if !has_removal_table
+        || !target
+            .prepare("SELECT 1 FROM forgotten_handoffs LIMIT 1")?
+            .exists([])?
+    {
+        return Ok(());
+    }
+
+    // The online backup copies free pages. FTS5 may also retain removed terms
+    // in older index segments, and the compaction can renumber content rowids.
+    target.pragma_update(None, "secure_delete", true)?;
+    target
+        .execute_batch(
+            "VACUUM;
+         INSERT INTO decisions_fts(decisions_fts) VALUES ('rebuild');
+         INSERT INTO decisions_fts(decisions_fts, rank) VALUES ('integrity-check', 1);",
+        )
+        .context("compact backup after handoff removal")?;
+    Ok(())
 }
 
 fn verify_sqlite_integrity(conn: &Connection) -> Result<()> {
