@@ -4,10 +4,12 @@ use super::support::*;
 
 #[test]
 fn scoped_snapshot_keeps_decisions_and_removal_state_across_concurrent_commits() {
-    let directory = tempfile::tempdir().unwrap();
-    let path = directory.path().canonicalize().unwrap().join("evidence.db");
-    let writer =
-        Store::open_with_store_instance_id(&path, "provider:scoped-snapshot-test").unwrap();
+    let writer = temp_store();
+    writer
+        .conn
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
+    let path = std::path::Path::new(writer.conn.path().unwrap());
     let scope = "project";
     for (id, title) in [
         ("left-old", "First original"),
@@ -37,8 +39,7 @@ fn scoped_snapshot_keeps_decisions_and_removal_state_across_concurrent_commits()
     writer
         .link_git("right-old", "second-commit", "Second")
         .unwrap();
-    let reader =
-        Store::open_existing_read_only(&path, Some("provider:scoped-snapshot-test")).unwrap();
+    let reader = Store::open_existing_read_only(path, None).unwrap();
     let current = |view: &ScopedCurrentEvidenceSnapshot<'_>, id: &str, limit| {
         let ScopedCurrentRecordResolution::Ok {
             current_id,
