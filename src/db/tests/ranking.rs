@@ -438,3 +438,65 @@ fn exact_multilingual_terms_reach_scoped_lexical_ranking() {
         assert_eq!(results[0].id, expected, "{title}");
     }
 }
+
+#[test]
+fn scoped_search_keeps_a_current_match_when_the_writer_replaces_it() {
+    use std::sync::Barrier;
+
+    let store = temp_store();
+    store
+        .conn
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
+    store
+        .import_external(&[
+            history_row("generation-a", None, "rehearsal", "phonograph reservation"),
+            history_row("generation-b", None, "rehearsal", "phonograph reservation"),
+            history_row("unrelated", None, "elsewhere", "phonograph reservation"),
+        ])
+        .unwrap();
+    let writer = Connection::open(store.conn.path().unwrap()).unwrap();
+    let activate = |connection: &Connection, current: &str| {
+        connection
+            .execute(
+                "UPDATE decisions
+                SET valid_until=CASE WHEN id=?1 THEN NULL ELSE '2000-01-01' END
+              WHERE id IN ('generation-a','generation-b')",
+                [current],
+            )
+            .unwrap();
+    };
+    activate(&writer, "generation-a");
+    let start = Barrier::new(2);
+    std::thread::scope(|threads| {
+        let writer_start = &start;
+        threads.spawn(move || {
+            writer_start.wait();
+            for turn in 0..640 {
+                let current = if turn % 2 == 0 {
+                    "generation-b"
+                } else {
+                    "generation-a"
+                };
+                activate(&writer, current);
+                std::thread::yield_now();
+            }
+        });
+        start.wait();
+        for _ in 0..240 {
+            let hits = store
+                .search_records("phonograph", &["rehearsal"], &[], 5)
+                .unwrap();
+            assert_eq!(
+                hits.len(),
+                1,
+                "exactly one matching record is visible in every commit"
+            );
+            assert_eq!(hits[0].scope, "rehearsal");
+            let explained = store
+                .search_records_explain("phonograph", &["rehearsal"], &[], 5, false)
+                .unwrap();
+            assert_eq!(explained.len(), 1);
+        }
+    });
+}

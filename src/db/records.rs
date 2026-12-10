@@ -168,6 +168,13 @@ impl Store {
             return Ok((Vec::new(), Vec::new()));
         }
         let qe = self.query_embedding(query);
+        // Candidate discovery and record loading must see the same committed generation.
+        // Calendar and store-wide searches already open a read transaction.
+        let snapshot = if self.conn.is_autocommit() {
+            Some(self.conn.unchecked_transaction()?)
+        } else {
+            None
+        };
         let lexical_rows = self.lexical_rowids(
             query,
             scopes,
@@ -194,6 +201,9 @@ impl Store {
             recorded_range,
             None,
         )?;
+        if let Some(snapshot) = snapshot {
+            snapshot.commit()?;
+        }
         let index: HashMap<i64, usize> = rowids
             .into_iter()
             .enumerate()
