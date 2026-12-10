@@ -81,6 +81,92 @@ fn scoped_snapshot_keeps_decisions_and_removal_state_across_concurrent_commits()
 }
 
 #[test]
+fn scoped_snapshot_keeps_exact_eligibility_and_ranked_candidates_at_one_boundary() {
+    let writer = temp_store();
+    writer
+        .conn
+        .execute_batch("PRAGMA journal_mode=WAL;")
+        .unwrap();
+    let scope = "review";
+    let fixture = decision("Phonograph calibration", "Recorded evidence", 0.5, None);
+    let inserted = |id: &str, scope, at| {
+        writer
+            .capture_external(&fixture, scope, id, Some(at), None, None)
+            .unwrap()
+    };
+    let activation = "2020-01-02T00:00:00Z";
+    // Distinct payloads preserve separate immutable records.
+    inserted("pending", scope, activation);
+    writer
+        .capture_external(
+            &decision("Phonograph bearing", "Different scope", 0.5, None),
+            "foreign",
+            "foreign",
+            Some(activation),
+            None,
+            None,
+        )
+        .unwrap();
+    let path = std::path::Path::new(writer.conn.path().unwrap());
+    let reader = Store::open_existing_read_only(path, None).unwrap();
+    let activation_epoch = reader.temporal_epoch(activation).unwrap().unwrap();
+    let ids = |view: &ScopedCurrentEvidenceSnapshot<'_>| {
+        view.search_current_records_explain("phonograph", &[], 10)
+            .unwrap()
+            .into_iter()
+            .map(|(record, _)| record.id)
+            .collect::<Vec<_>>()
+    };
+
+    let before = reader
+        .scoped_current_evidence_snapshot_at(scope, activation_epoch - 1)
+        .unwrap();
+    assert!(before.get_exact_record("pending", false).unwrap().is_none());
+    assert_eq!(
+        before
+            .get_exact_record("pending", true)
+            .unwrap()
+            .unwrap()
+            .id,
+        "pending"
+    );
+    assert!(matches!(
+        before.get("pending", Some(0)).unwrap(),
+        ScopedCurrentRecordResolution::Error {
+            code: ScopedCurrentEvidenceErrorCode::NotYetValid,
+            ..
+        }
+    ));
+    assert!(before.get_exact_record("foreign", true).unwrap().is_none());
+    assert!(ids(&before).is_empty());
+    drop(before);
+
+    let active = reader
+        .scoped_current_evidence_snapshot_at(scope, activation_epoch)
+        .unwrap();
+    assert!(active.get_exact_record("pending", false).unwrap().is_some());
+    writer
+        .capture_external(
+            &decision("Phonograph needle", "Concurrent record", 0.5, None),
+            scope,
+            "concurrent",
+            Some(activation),
+            None,
+            None,
+        )
+        .unwrap();
+    assert_eq!(ids(&active), ["pending"]);
+    drop(active);
+
+    let fresh = reader
+        .scoped_current_evidence_snapshot_at(scope, activation_epoch)
+        .unwrap();
+    let mut ranked_ids = ids(&fresh);
+    ranked_ids.sort();
+    assert_eq!(ranked_ids, ["concurrent", "pending"]);
+}
+
+#[test]
 fn bounded_git_references_keep_order_and_the_same_scoped_identity() {
     let store = temp_store();
     store

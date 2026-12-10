@@ -3,6 +3,12 @@ use super::{
     *,
 };
 
+pub(super) struct RankedRead<'a> {
+    pub as_of: Option<i64>,
+    pub include_superseded: bool,
+    pub recorded_range: Option<(&'a str, &'a str)>,
+}
+
 impl Store {
     pub fn temporal_value_is_valid(&self, value: &str) -> Result<bool> {
         Ok(self.temporal_epoch(value)?.is_some())
@@ -164,11 +170,37 @@ impl Store {
         include_superseded: bool,
         recorded_range: Option<(&str, &str)>,
     ) -> Result<(Vec<Record>, Vec<RankExplanation>)> {
+        self.rank_records_in(
+            query,
+            scopes,
+            kinds,
+            limit,
+            RankedRead {
+                as_of: None,
+                include_superseded,
+                recorded_range,
+            },
+        )
+    }
+
+    pub(super) fn rank_records_in(
+        &self,
+        query: &str,
+        scopes: Option<&[&str]>,
+        kinds: &[String],
+        limit: usize,
+        read: RankedRead<'_>,
+    ) -> Result<(Vec<Record>, Vec<RankExplanation>)> {
         if scopes.is_some_and(|scopes| scopes.is_empty()) || limit == 0 {
             return Ok((Vec::new(), Vec::new()));
         }
         let qe = self.query_embedding(query);
-        let as_of = now_epoch();
+        let RankedRead {
+            as_of,
+            include_superseded,
+            recorded_range,
+        } = read;
+        let as_of = as_of.unwrap_or_else(now_epoch);
         let current_at = (!include_superseded).then_some(as_of);
         // Candidate discovery and record loading must see the same committed generation.
         // Calendar and store-wide searches already open a read transaction.
@@ -337,21 +369,28 @@ impl Store {
         id: &str,
         include_superseded: bool,
     ) -> Result<Option<Record>> {
-        let validity = if include_superseded {
-            ""
-        } else {
-            " AND superseded_by IS NULL
-              AND (valid_from IS NULL OR unixepoch(valid_from) <= unixepoch('now'))
-              AND (valid_until IS NULL OR unixepoch(valid_until) > unixepoch('now'))"
-        };
+        Self::get_exact_record_on(conn, id, None, (!include_superseded).then(now_epoch))
+    }
+
+    pub(super) fn get_exact_record_on(
+        conn: &Connection,
+        id: &str,
+        scope: Option<&str>,
+        current_at: Option<i64>,
+    ) -> Result<Option<Record>> {
+        let validity = current_at.map_or("", |_| CURRENT_AT_SQL);
         let sql = format!(
             "SELECT id,kind,title,content,importance,source,author,commit_sha,date,scope,
                     superseded_by,valid_from,valid_until,updated_at,
                     COALESCE(accessed_count,0)+COALESCE(times_injected,0), effectiveness
-             FROM decisions WHERE id=?1{validity}"
+             FROM decisions d WHERE id=?1 AND (?2 IS NULL OR scope=?2){validity}"
         );
+        let mut bindings: Vec<&dyn rusqlite::ToSql> = vec![&id, &scope];
+        if let Some(ref at) = current_at {
+            bindings.extend([at as &dyn rusqlite::ToSql, at]);
+        }
         Ok(conn
-            .query_row(&sql, params![id], |r| {
+            .query_row(&sql, bindings.as_slice(), |r| {
                 Ok(Record {
                     id: r.get(0)?,
                     kind: r.get(1)?,

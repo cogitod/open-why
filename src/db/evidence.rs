@@ -1,4 +1,4 @@
-use super::*;
+use super::{records::RankedRead, *};
 
 pub(super) enum CurrentEvidenceReadOptions {
     Record,
@@ -8,6 +8,7 @@ pub(super) enum CurrentEvidenceReadOptions {
 /// Read current records in one exact scope at the same logical time and SQLite snapshot.
 pub struct ScopedCurrentEvidenceSnapshot<'a> {
     transaction: rusqlite::Transaction<'a>,
+    store: &'a Store,
     scope: &'a str,
     as_of: i64,
 }
@@ -31,6 +32,37 @@ impl ScopedCurrentEvidenceSnapshot<'_> {
         Ok(scoped_current_resolution(read))
     }
 
+    /// Read the requested ID directly, without following supersession, in this exact scope.
+    pub fn get_exact_record(&self, id: &str, include_superseded: bool) -> Result<Option<Record>> {
+        Store::get_exact_record_on(
+            &self.transaction,
+            id,
+            Some(self.scope),
+            (!include_superseded).then_some(self.as_of),
+        )
+    }
+
+    /// Rank current records in this scope at the same logical time as exact lookups.
+    pub fn search_current_records_explain(
+        &self,
+        query: &str,
+        kinds: &[String],
+        limit: usize,
+    ) -> Result<Vec<(Record, RankExplanation)>> {
+        let (records, explanations) = self.store.rank_records_in(
+            query,
+            Some(&[self.scope]),
+            kinds,
+            limit,
+            RankedRead {
+                as_of: Some(self.as_of),
+                include_superseded: false,
+                recorded_range: None,
+            },
+        )?;
+        Ok(records.into_iter().zip(explanations).collect())
+    }
+
     /// Check whether a handoff was removed at this same read boundary.
     pub fn was_handoff_removed(&self, id: &str) -> Result<bool> {
         super::handoff_removal::was_handoff_removed_on(&self.transaction, self.scope, id)
@@ -46,10 +78,19 @@ impl Store {
         &'a self,
         scope: &'a str,
     ) -> Result<ScopedCurrentEvidenceSnapshot<'a>> {
+        self.scoped_current_evidence_snapshot_at(scope, now_epoch())
+    }
+
+    pub(super) fn scoped_current_evidence_snapshot_at<'a>(
+        &'a self,
+        scope: &'a str,
+        as_of: i64,
+    ) -> Result<ScopedCurrentEvidenceSnapshot<'a>> {
         Ok(ScopedCurrentEvidenceSnapshot {
             transaction: self.conn.unchecked_transaction()?,
+            store: self,
             scope,
-            as_of: now_epoch(),
+            as_of,
         })
     }
 
