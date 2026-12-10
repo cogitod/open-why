@@ -1,5 +1,9 @@
 use super::*;
 
+pub(super) const CURRENT_AT_SQL: &str = " AND d.superseded_by IS NULL
+    AND (d.valid_from IS NULL OR unixepoch(d.valid_from) <= ?)
+    AND (d.valid_until IS NULL OR unixepoch(d.valid_until) > ?)";
+
 pub(super) const RECORDED_DATE_RANGE_SQL: &str = " AND date(d.date) >= ? AND date(d.date) < ?";
 
 pub(super) fn exact_scope_clause(scopes: Option<&[&str]>) -> String {
@@ -60,7 +64,7 @@ impl Store {
         scopes: Option<&[&str]>,
         kinds: &[String],
         limit: usize,
-        include_superseded: bool,
+        current_at: Option<i64>,
         recorded_range: Option<(&str, &str)>,
     ) -> Result<Vec<i64>> {
         let terms = crate::search::tokenize(query);
@@ -74,13 +78,7 @@ impl Store {
         let narrow_floor = limit.min(5);
         let overfetch = limit.saturating_mul(10).max(limit);
 
-        let validity = if include_superseded {
-            ""
-        } else {
-            " AND d.superseded_by IS NULL
-              AND (d.valid_from IS NULL OR unixepoch(d.valid_from) <= unixepoch('now'))
-              AND (d.valid_until IS NULL OR unixepoch(d.valid_until) > unixepoch('now'))"
-        };
+        let validity = current_at.map_or("", |_| CURRENT_AT_SQL);
         let scope_clause = exact_scope_clause(scopes);
         let kind_clause = if kinds.is_empty() {
             String::new()
@@ -100,6 +98,9 @@ impl Store {
             let mut stmt = self.conn.prepare(&sql)?;
             let mut params: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
             params.push(Box::new(match_expr.to_string()));
+            if let Some(at) = current_at {
+                params.extend([Box::new(at) as Box<dyn rusqlite::ToSql>, Box::new(at)]);
+            }
             for s in scopes.unwrap_or_default() {
                 params.push(Box::new((*s).to_string()));
             }

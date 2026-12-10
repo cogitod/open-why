@@ -1,5 +1,5 @@
 use super::{
-    query::{exact_scope_clause, RECORDED_DATE_RANGE_SQL},
+    query::{exact_scope_clause, CURRENT_AT_SQL, RECORDED_DATE_RANGE_SQL},
     *,
 };
 
@@ -75,7 +75,7 @@ impl Store {
             self.select_records(
                 Some(scopes),
                 kinds,
-                include_superseded,
+                (!include_superseded).then(now_epoch),
                 None,
                 Some(range),
                 Some(limit),
@@ -168,6 +168,8 @@ impl Store {
             return Ok((Vec::new(), Vec::new()));
         }
         let qe = self.query_embedding(query);
+        let as_of = now_epoch();
+        let current_at = (!include_superseded).then_some(as_of);
         // Candidate discovery and record loading must see the same committed generation.
         // Calendar and store-wide searches already open a read transaction.
         let snapshot = if self.conn.is_autocommit() {
@@ -175,14 +177,8 @@ impl Store {
         } else {
             None
         };
-        let lexical_rows = self.lexical_rowids(
-            query,
-            scopes,
-            kinds,
-            limit,
-            include_superseded,
-            recorded_range,
-        )?;
+        let lexical_rows =
+            self.lexical_rowids(query, scopes, kinds, limit, current_at, recorded_range)?;
         if qe.is_none() && lexical_rows.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
@@ -196,7 +192,7 @@ impl Store {
         let (rows, rowids) = self.select_records(
             scopes,
             kinds,
-            include_superseded,
+            current_at,
             lexical_candidates.as_deref(),
             recorded_range,
             None,
@@ -218,7 +214,7 @@ impl Store {
             qe.as_deref(),
             rows,
             lexical,
-            now_epoch(),
+            as_of,
             limit,
             |d| RankRow {
                 importance: d.importance,
@@ -238,22 +234,16 @@ impl Store {
         ))
     }
 
-    fn select_records(
+    pub(super) fn select_records(
         &self,
         scopes: Option<&[&str]>,
         kinds: &[String],
-        include_superseded: bool,
+        current_at: Option<i64>,
         lexical_candidates: Option<&str>,
         recorded_range: Option<(&str, &str)>,
         chronological_limit: Option<usize>,
     ) -> Result<(Vec<Record>, Vec<i64>)> {
-        let validity = if include_superseded {
-            ""
-        } else {
-            " AND superseded_by IS NULL
-              AND (valid_from IS NULL OR unixepoch(valid_from) <= unixepoch('now'))
-              AND (valid_until IS NULL OR unixepoch(valid_until) > unixepoch('now'))"
-        };
+        let validity = current_at.map_or("", |_| CURRENT_AT_SQL);
         let scope_clause = exact_scope_clause(scopes);
         let kind_clause = if kinds.is_empty() {
             String::new()
@@ -279,6 +269,9 @@ impl Store {
         let mut scope_params: Vec<&dyn rusqlite::ToSql> = Vec::new();
         if lexical_candidates.is_some() {
             scope_params.push(&lexical_candidates);
+        }
+        if let Some(ref at) = current_at {
+            scope_params.extend([at as &dyn rusqlite::ToSql, at]);
         }
         scope_params.extend(
             scopes

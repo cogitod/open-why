@@ -500,3 +500,29 @@ fn scoped_search_keeps_a_current_match_when_the_writer_replaces_it() {
         }
     });
 }
+
+#[test]
+fn lexical_candidates_and_record_loading_agree_at_a_scheduled_switch() {
+    let store = temp_store();
+    let boundary = "2026-02-01T00:00:00Z";
+    let mut earlier = history_row("earlier", None, "rehearsal", "phonograph reservation");
+    earlier.valid_until = Some(boundary.to_owned());
+    let mut later = history_row("later", None, "rehearsal", "phonograph reservation");
+    later.valid_from = Some(boundary.to_owned());
+    store.import_external(&[earlier, later]).unwrap();
+
+    let scopes = Some(["rehearsal"].as_slice());
+    let at = iso_to_epoch(boundary).unwrap();
+    for (as_of, expected) in [(at - 1, "earlier"), (at, "later")] {
+        let rowids = store
+            .lexical_rowids("phonograph", scopes, &[], 5, Some(as_of), None)
+            .unwrap();
+        assert_eq!(rowids.len(), 1);
+        let candidates = serde_json::to_string(&rowids).unwrap();
+        let (records, hydrated_ids) = store
+            .select_records(scopes, &[], Some(as_of), Some(&candidates), None, None)
+            .unwrap();
+        assert_eq!(hydrated_ids, rowids);
+        assert_eq!(records[0].id, expected);
+    }
+}
