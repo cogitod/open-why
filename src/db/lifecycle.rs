@@ -36,6 +36,41 @@ impl Store {
         Ok(store)
     }
 
+    /// Open a sealed existing store for a runtime that explicitly opts into WAL.
+    ///
+    /// The expected identity is checked on the anchored connection before journal
+    /// mode changes. Missing or old-schema stores must be provisioned separately.
+    pub fn open_bound_wal(path: &Path, store_instance_id: &str) -> Result<Self> {
+        crate::privacy::check(&store_instance_id)?;
+        require_store_instance_id(Some(store_instance_id))?;
+        let prepared = crate::private_store_path::prepare(path, false, true)?
+            .context("bound WAL store does not exist")?;
+        let flags = crate::private_store_path::sqlite_open_flags(
+            OpenFlags::SQLITE_OPEN_READ_WRITE
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        );
+        let conn = prepared.open_connection(|path| Connection::open_with_flags(path, flags))?;
+        let store = Self {
+            conn,
+            embedder: None,
+            _store_parent: prepared.into_parent_guard(),
+        };
+        let identity = store.store_identity()?;
+        verify_store_binding(&identity, Some(store_instance_id))?;
+        anyhow::ensure!(
+            identity.schema_version == STORE_SCHEMA_VERSION,
+            "bound WAL store requires the current schema"
+        );
+        store.verify_file()?;
+        let mode: String = store
+            .conn
+            .query_row("PRAGMA journal_mode=WAL", [], |row| row.get(0))?;
+        anyhow::ensure!(mode.eq_ignore_ascii_case("wal"), "WAL mode was not enabled");
+        store.verify_file()?;
+        Ok(store)
+    }
+
     pub(super) fn migrate_with_provider_identity(
         &self,
         store_instance_id: Option<&str>,

@@ -78,6 +78,50 @@ fn online_backup_preserves_committed_wal_content_and_evidence_identity() {
 }
 
 #[test]
+fn bound_runtime_can_reopen_wal_without_relaxing_offline_inspection() {
+    let root = backup_root("bound-wal");
+    let path = root.join("source.db");
+    let identity = "provider:bound-wal";
+    assert!(Store::open_bound_wal(&path, identity).is_err());
+    assert!(!path.exists());
+    drop(Store::open_with_store_instance_id(&path, identity).unwrap());
+
+    assert!(Store::open_bound_wal(&path, "provider:other").is_err());
+    assert!(matches!(
+        inspect_store(&path).unwrap(),
+        StoreCompatibility::Compatible { .. },
+    ));
+
+    let writer = Store::open_bound_wal(&path, identity).unwrap();
+    let record = writer
+        .capture(
+            &decision("Use WAL", "Keep committed evidence.", 0.8, None),
+            "repo",
+            None,
+        )
+        .unwrap();
+    let evidence = evidence_identity(&writer, &record, "repo");
+    drop(writer);
+
+    assert!(matches!(
+        inspect_store(&path).unwrap(),
+        StoreCompatibility::Incompatible {
+            code: StoreCompatibilityErrorCode::LiveWalIndeterminate,
+            ..
+        },
+    ));
+    assert!(Store::open_bound_wal(&path, "provider:other").is_err());
+    let reopened = Store::open_bound_wal(&path, identity).unwrap();
+    assert_eq!(
+        reopened.store_identity().unwrap().store_instance_id,
+        identity
+    );
+    assert_eq!(evidence_identity(&reopened, &record, "repo"), evidence);
+    drop(reopened);
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn backup_refuses_existing_destination_without_mutating_it() {
     let store = temp_store();
     let root = backup_root("existing");
