@@ -22,6 +22,73 @@ fn feedback_moves_effectiveness_and_is_clamped() {
 }
 
 #[test]
+fn capture_waits_for_another_wal_writer_before_reading_preconditions() {
+    use std::cell::RefCell;
+    use std::sync::mpsc::{channel, Sender};
+    use std::time::Duration;
+
+    thread_local! {
+        static RELEASE_WRITER: RefCell<Option<Sender<()>>> = const { RefCell::new(None) };
+    }
+
+    let mut store = temp_store();
+    let seed = store
+        .capture(
+            &decision("Seed", "Existing record", 0.5, None),
+            "repo",
+            None,
+        )
+        .unwrap();
+    let path = PathBuf::from(store.conn.path().unwrap());
+    store.conn.execute_batch("PRAGMA journal_mode=WAL").unwrap();
+
+    let (writer_ready, held) = channel();
+    let (release_writer, released) = channel();
+    let writer = std::thread::spawn(move || {
+        let writer = Store::open(&path).unwrap();
+        let tx = Transaction::new_unchecked(&writer.conn, TransactionBehavior::Immediate).unwrap();
+        tx.execute(
+            "UPDATE decisions SET accessed_count = COALESCE(accessed_count, 0) + 1 WHERE id=?1",
+            [&seed],
+        )
+        .unwrap();
+        writer_ready.send(()).unwrap();
+        if released.recv_timeout(Duration::from_secs(5)).is_ok() {
+            tx.commit().unwrap();
+            true
+        } else {
+            false
+        }
+    });
+
+    held.recv_timeout(Duration::from_secs(5)).unwrap();
+    RELEASE_WRITER.with(|slot| *slot.borrow_mut() = Some(release_writer));
+    store
+        .conn
+        .busy_handler(Some(|attempt| {
+            RELEASE_WRITER.with(|slot| {
+                if let Some(release) = slot.borrow_mut().take() {
+                    release.send(()).unwrap();
+                }
+            });
+            std::thread::sleep(Duration::from_millis(2));
+            attempt < 500
+        }))
+        .unwrap();
+    let captured = store.capture(
+        &decision("Capture", "Concurrent writer", 0.5, None),
+        "repo",
+        None,
+    );
+    RELEASE_WRITER.with(|slot| drop(slot.borrow_mut().take()));
+    let concurrent_commit = writer.join().unwrap();
+
+    let id = captured.expect("capture should wait instead of trying to upgrade a read transaction");
+    assert!(concurrent_commit);
+    assert_eq!(store.get_record(&id).unwrap().unwrap().title, "Capture");
+}
+
+#[test]
 fn exact_capture_replay_completes_every_requested_supersession_mode() {
     let store = temp_store();
 

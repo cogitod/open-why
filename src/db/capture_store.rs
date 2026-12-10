@@ -48,9 +48,11 @@ impl Store {
         } else {
             String::new()
         };
+        // A deferred read cannot upgrade if another WAL writer owns the lock or
+        // commits in the meantime. Let SQLite wait before reading preconditions.
+        let tx = Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?;
         let now = now_epoch();
         let now_str = epoch_to_iso(now);
-        let tx = self.conn.unchecked_transaction()?;
         if d.kind == "handoff" && super::handoff_removal::handoff_removed_in_scope(&tx, scope, &id)?
         {
             return Err(super::handoff_removal::HandoffRemoved.into());
