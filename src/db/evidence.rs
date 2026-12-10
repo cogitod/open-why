@@ -5,7 +5,54 @@ pub(super) enum CurrentEvidenceReadOptions {
     Sealed { git_ref_limit: Option<usize> },
 }
 
+/// Read current records in one exact scope at the same logical time and SQLite snapshot.
+pub struct ScopedCurrentEvidenceSnapshot<'a> {
+    transaction: rusqlite::Transaction<'a>,
+    scope: &'a str,
+    as_of: i64,
+}
+
+impl ScopedCurrentEvidenceSnapshot<'_> {
+    /// Resolve sealed current evidence, optionally bounding its Git references.
+    pub fn get(
+        &self,
+        id: &str,
+        git_ref_limit: Option<usize>,
+    ) -> Result<ScopedCurrentRecordResolution> {
+        let read = Store::get_current_evidence_on(
+            &self.transaction,
+            id,
+            Some(self.scope),
+            self.as_of,
+            MAX_SUPERSESSION_CHAIN,
+            CurrentEvidenceReadOptions::Sealed { git_ref_limit },
+            || Ok(()),
+        )?;
+        Ok(scoped_current_resolution(read))
+    }
+
+    /// Check whether a handoff was removed at this same read boundary.
+    pub fn was_handoff_removed(&self, id: &str) -> Result<bool> {
+        super::handoff_removal::was_handoff_removed_on(&self.transaction, self.scope, id)
+    }
+}
+
 impl Store {
+    /// Open a scoped read view for a group of current-evidence lookups.
+    ///
+    /// Its first database read fixes the snapshot. Drop the view before another
+    /// operation opens a transaction on this store connection.
+    pub fn scoped_current_evidence_snapshot<'a>(
+        &'a self,
+        scope: &'a str,
+    ) -> Result<ScopedCurrentEvidenceSnapshot<'a>> {
+        Ok(ScopedCurrentEvidenceSnapshot {
+            transaction: self.conn.unchecked_transaction()?,
+            scope,
+            as_of: now_epoch(),
+        })
+    }
+
     pub fn linked_commits(&self, decision_id: &str) -> Result<Vec<(String, String)>> {
         Self::linked_commits_on(&self.conn, decision_id, None)
     }
@@ -271,6 +318,27 @@ impl Store {
         options: CurrentEvidenceReadOptions,
         after_root_lookup: impl FnOnce() -> Result<()>,
     ) -> Result<CurrentEvidenceRead> {
+        let transaction = self.conn.unchecked_transaction()?;
+        Self::get_current_evidence_on(
+            &transaction,
+            id,
+            scope,
+            as_of,
+            chain_cap,
+            options,
+            after_root_lookup,
+        )
+    }
+
+    fn get_current_evidence_on(
+        conn: &Connection,
+        id: &str,
+        scope: Option<&str>,
+        as_of: i64,
+        chain_cap: usize,
+        options: CurrentEvidenceReadOptions,
+        after_root_lookup: impl FnOnce() -> Result<()>,
+    ) -> Result<CurrentEvidenceRead> {
         let as_of_iso = epoch_to_iso(as_of);
         let fail = |code, message: String| CurrentRecordResolution::Error {
             contract: CURRENT_RATIONALE_CONTRACT,
@@ -281,10 +349,6 @@ impl Store {
             retryable: false,
         };
 
-        // One read transaction owns root authorization, every successor hop,
-        // temporal validation, current-record hydration, and Git evidence. In
-        // WAL mode concurrent commits become visible only to the next call.
-        let transaction = self.conn.unchecked_transaction()?;
         let mut chain = Vec::new();
         let mut cursor = id.to_string();
         let mut seen = std::collections::HashSet::new();
@@ -299,7 +363,7 @@ impl Store {
                     identity: None,
                 });
             }
-            let Some(node) = Self::current_node_on(&transaction, &cursor, scope)? else {
+            let Some(node) = Self::current_node_on(conn, &cursor, scope)? else {
                 let (code, message) = if chain.is_empty() {
                     (
                         CurrentRecordErrorCode::NotFound,
@@ -336,7 +400,7 @@ impl Store {
                 ("valid_until", node.valid_until.as_deref()),
             ] {
                 if let Some(raw) = raw.filter(|value| !value.is_empty()) {
-                    if Self::temporal_epoch_on(&transaction, raw)?.is_none() {
+                    if Self::temporal_epoch_on(conn, raw)?.is_none() {
                         return Ok(CurrentEvidenceRead {
                             resolution: fail(
                                 CurrentRecordErrorCode::InvalidTemporalData,
@@ -353,10 +417,8 @@ impl Store {
                     .as_deref()
                     .filter(|value| !value.is_empty()),
             ) {
-                let from =
-                    Self::temporal_epoch_on(&transaction, valid_from)?.expect("validated above");
-                let until =
-                    Self::temporal_epoch_on(&transaction, valid_until)?.expect("validated above");
+                let from = Self::temporal_epoch_on(conn, valid_from)?.expect("validated above");
+                let until = Self::temporal_epoch_on(conn, valid_until)?.expect("validated above");
                 if from >= until {
                     return Ok(CurrentEvidenceRead {
                         resolution: fail(
@@ -392,8 +454,7 @@ impl Store {
 
         let current = chain.last().expect("a fetched chain is non-empty");
         if let Some(valid_from) = current.valid_from.as_deref().filter(|v| !v.is_empty()) {
-            let epoch =
-                Self::temporal_epoch_on(&transaction, valid_from)?.expect("validated above");
+            let epoch = Self::temporal_epoch_on(conn, valid_from)?.expect("validated above");
             if as_of < epoch {
                 return Ok(CurrentEvidenceRead {
                     resolution: fail(
@@ -405,8 +466,7 @@ impl Store {
             }
         }
         if let Some(valid_until) = current.valid_until.as_deref().filter(|v| !v.is_empty()) {
-            let epoch =
-                Self::temporal_epoch_on(&transaction, valid_until)?.expect("validated above");
+            let epoch = Self::temporal_epoch_on(conn, valid_until)?.expect("validated above");
             if as_of >= epoch {
                 return Ok(CurrentEvidenceRead {
                     resolution: fail(
@@ -421,13 +481,13 @@ impl Store {
             }
         }
 
-        let record = Self::get_record_any_on(&transaction, &current.id, true)?
+        let record = Self::get_record_any_on(conn, &current.id, true)?
             .expect("authorized current metadata remains visible in its read snapshot");
         let git_ref_limit = match options {
             CurrentEvidenceReadOptions::Record => None,
             CurrentEvidenceReadOptions::Sealed { git_ref_limit } => git_ref_limit,
         };
-        let git_refs = Self::linked_commits_on(&transaction, &current.id, git_ref_limit)?
+        let git_refs = Self::linked_commits_on(conn, &current.id, git_ref_limit)?
             .into_iter()
             .map(|(commit_hash, commit_subject)| GitRef {
                 commit_hash,
@@ -435,7 +495,7 @@ impl Store {
             })
             .collect();
         let identity = if matches!(options, CurrentEvidenceReadOptions::Sealed { .. }) {
-            match Self::evidence_identity_on(&transaction, &current.id, &record.scope)? {
+            match Self::evidence_identity_on(conn, &current.id, &record.scope)? {
                 EvidenceIdentityResolution::Ok { identity } => Some(identity),
                 EvidenceIdentityResolution::Error { .. } => None,
             }

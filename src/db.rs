@@ -45,6 +45,7 @@ mod time;
 
 use compatibility::*;
 use digest::*;
+pub use evidence::ScopedCurrentEvidenceSnapshot;
 pub use handoff_removal::HandoffRemoved;
 #[cfg(test)]
 use ranking::rank;

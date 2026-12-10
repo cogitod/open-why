@@ -16,13 +16,7 @@ impl std::error::Error for HandoffRemoved {}
 impl Store {
     /// Check an exact scope and record ID without inspecting or returning its former content.
     pub fn was_handoff_removed(&self, scope: &str, id: &str) -> Result<bool> {
-        let schema: u32 = self
-            .conn
-            .pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if schema == 1 {
-            return Ok(false);
-        }
-        handoff_removed_in_scope(&self.conn, scope, id)
+        was_handoff_removed_on(&self.conn, scope, id)
     }
 
     /// Remove the selected current handoff and its earlier versions from this exact scope.
@@ -79,6 +73,14 @@ impl Store {
         tx.commit()?;
         Ok(Some(versions.len()))
     }
+}
+
+pub(super) fn was_handoff_removed_on(conn: &Connection, scope: &str, id: &str) -> Result<bool> {
+    let schema: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if schema == 1 {
+        return Ok(false);
+    }
+    handoff_removed_in_scope(conn, scope, id)
 }
 
 pub(super) fn handoff_removed_in_scope(conn: &Connection, scope: &str, id: &str) -> Result<bool> {

@@ -3,6 +3,83 @@ use super::super::*;
 use super::support::*;
 
 #[test]
+fn scoped_snapshot_keeps_decisions_and_removal_state_across_concurrent_commits() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().canonicalize().unwrap().join("evidence.db");
+    let writer =
+        Store::open_with_store_instance_id(&path, "provider:scoped-snapshot-test").unwrap();
+    let scope = "project";
+    for (id, title) in [
+        ("left-old", "First original"),
+        ("right-old", "Second original"),
+        ("left-new", "First replacement"),
+        ("right-new", "Second replacement"),
+    ] {
+        writer
+            .capture_external(
+                &decision(title, "Fixture evidence", 0.5, None),
+                scope,
+                id,
+                Some("2026-01-01T00:00:00Z"),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let mut handoff = decision("Checkpoint", "Fixture handoff", 0.5, None);
+    handoff.kind = "handoff".into();
+    writer
+        .capture_external(&handoff, scope, "checkpoint", None, None, None)
+        .unwrap();
+    writer
+        .link_git("right-old", "first-commit", "First")
+        .unwrap();
+    writer
+        .link_git("right-old", "second-commit", "Second")
+        .unwrap();
+    let reader =
+        Store::open_existing_read_only(&path, Some("provider:scoped-snapshot-test")).unwrap();
+    let current = |view: &ScopedCurrentEvidenceSnapshot<'_>, id: &str, limit| {
+        let ScopedCurrentRecordResolution::Ok {
+            current_id,
+            as_of,
+            git_refs,
+            ..
+        } = view.get(id, limit).unwrap()
+        else {
+            panic!("expected current scoped evidence");
+        };
+        (current_id, as_of, git_refs.len())
+    };
+
+    let view = reader.scoped_current_evidence_snapshot(scope).unwrap();
+    let (left, time, _) = current(&view, "left-old", Some(0));
+    assert_eq!(left, "left-old");
+    assert!(!view.was_handoff_removed("checkpoint").unwrap());
+    writer
+        .supersede_with_existing(scope, "left-old", "left-new")
+        .unwrap();
+    writer
+        .supersede_with_existing(scope, "right-old", "right-new")
+        .unwrap();
+    assert_eq!(
+        writer.remove_current_handoff(scope, "checkpoint").unwrap(),
+        Some(1)
+    );
+    assert_eq!(
+        current(&view, "right-old", Some(1)),
+        ("right-old".into(), time, 1)
+    );
+    assert!(!view.was_handoff_removed("checkpoint").unwrap());
+    drop(view);
+
+    let next = reader.scoped_current_evidence_snapshot(scope).unwrap();
+    assert_eq!(current(&next, "left-old", Some(0)).0, "left-new");
+    assert_eq!(current(&next, "right-old", Some(0)).0, "right-new");
+    assert!(next.was_handoff_removed("checkpoint").unwrap());
+}
+
+#[test]
 fn bounded_git_references_keep_order_and_the_same_scoped_identity() {
     let store = temp_store();
     store
