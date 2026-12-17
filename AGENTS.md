@@ -3,6 +3,12 @@
 open-why is a public Rust library, CLI, and MCP server for recorded decision
 rationale. Read [CONTRIBUTING.md](CONTRIBUTING.md) before changing the repository.
 
+## Ownership
+
+The maintainer automation owns open-why end to end: the backlog, CI, releases,
+dependency bumps, and reviews. Downstream consumers pin this repository, so
+changes land here first and are pinned afterward.
+
 ## Landing changes
 
 - Create a scoped topic branch from current `origin/main`. Never commit or push
