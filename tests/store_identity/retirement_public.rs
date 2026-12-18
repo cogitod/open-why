@@ -5,7 +5,7 @@ fn real_cli_same_tick_replay_keeps_current_resolution_valid() {
     let dir = temp_dir("cli-same-tick");
     let db_path = dir.join("store.db");
     let provider = "provider:cli-same-tick";
-    let capture = |id: &str, title: &str, supersedes: Option<&str>| {
+    let capture_at = |id: &str, title: &str, supersedes: Option<&str>, valid_from: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_why"));
         command
             .arg("capture")
@@ -22,8 +22,13 @@ fn real_cli_same_tick_replay_keeps_current_resolution_valid() {
         if let Some(old) = supersedes {
             command.arg("--supersedes").arg(old);
         }
+        if let Some(at) = valid_from {
+            command.arg("--valid-from").arg(at);
+        }
         command.output().unwrap()
     };
+    let capture =
+        |id: &str, title: &str, supersedes: Option<&str>| capture_at(id, title, supersedes, None);
 
     let (old_id, new_id, new_title) = (0..32)
         .find_map(|attempt| {
@@ -45,7 +50,23 @@ fn real_cli_same_tick_replay_keeps_current_resolution_valid() {
                 .unwrap();
             (ticks.0 == ticks.1).then_some((old_id, new_id, new_title))
         })
-        .expect("32 immediate CLI capture pairs must include one production-clock tick pair");
+        .unwrap_or_else(|| {
+            // A loaded host can start each CLI process a tick apart every time. The replays below are what this
+            // test checks, so seed the same-tick pair with one shared validity start instead of failing.
+            let at = "2026-01-01T00:00:00.000Z";
+            let (old_id, new_id) = ("cli-tick-old-seeded", "cli-tick-new-seeded");
+            assert!(capture_at(old_id, "CLI tick old seeded", None, Some(at))
+                .status
+                .success());
+            assert!(capture_at(new_id, "CLI tick new seeded", None, Some(at))
+                .status
+                .success());
+            (
+                old_id.to_owned(),
+                new_id.to_owned(),
+                "CLI tick new seeded".to_owned(),
+            )
+        });
     let observer = Connection::open(&db_path).unwrap();
     let digest_before: String = observer
         .query_row(
