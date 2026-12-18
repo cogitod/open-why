@@ -1,3 +1,5 @@
+> **This project has moved into a private workspace. This repository is archived and read-only.** No further changes will be made here.
+
 # open-why: decision memory for AI agents
 
 **An open-source MCP server, Rust library, and CLI for understanding why decisions were made.**
